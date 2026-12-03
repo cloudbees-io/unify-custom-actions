@@ -42,7 +42,9 @@ In a real pipeline the approval is a separate job (manual approval with a `decis
 `chart/progressive-app/` is a small example chart (a Rollout for all three strategies, plus the services). Copy it to your repo, or use your own chart: it must create an Argo Rollout named after the release and accept the values the script sets (`strategy`, `version`, `failHealth`, `canary.stepSeconds`, `canary.approval`, `canary.steps`). The Argo Rollouts controller must be installed in the cluster.
 
 ## How it runs
-The action downloads `progressive.py` from this repository at the exact commit of the action (`action.scm.sha`), then runs one operation in the `alpine/k8s` image (Helm, kubectl, Python). The runner needs internet access to `raw.githubusercontent.com`, and this repository must be public (or the download must be changed).
+The script is embedded in `action.yaml`, so it is pinned to the action version (tag or commit) you reference, and the runner needs no download. The action runs one operation in the `alpine/k8s` image (Helm, kubectl, Python).
+
+`progressive.py` is the readable source. `action.yaml` is generated from `action.template.yaml` and `progressive.py` by `python3 build.py`. Change the script or the template, run `build.py`, and commit all of them. Unify does not make an action's own files available to a step, which is why the script is embedded.
 
 ## Limits
 - Not an official Argo Rollouts integration. The script is ours and needs an owner.

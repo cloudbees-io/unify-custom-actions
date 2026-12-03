@@ -1,0 +1,120 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Argo Rollouts
+description: Drives a rolling, blue/green or canary rollout (Helm and Argo Rollouts) one operation at a time (plan, start, watch, decide, revert, summary). A workaround until Unify has a native Argo Rollouts action.
+
+inputs:
+  operation:
+    description: 'One of plan, start, watch, decide, revert, summary. Run them in this order.'
+    required: true
+  release:
+    description: Helm release name, also the name of the Rollout.
+    default: app
+  namespace:
+    description: Kubernetes namespace of the release.
+    default: default
+  chart-dir:
+    description: Helm chart directory, relative to the workspace. See the example chart in this action's folder.
+    default: .cloudbees/charts/progressive-app
+  strategy:
+    description: 'rolling, bluegreen or canary.'
+    default: rolling
+  version:
+    description: Version to roll out (needed by plan).
+    default: ""
+  canary-steps:
+    description: Canary traffic steps in percent, rising, for example 10,50,80. 100 always follows the last step.
+    default: "33,66"
+  canary-approval:
+    description: 'Set to true to make a canary wait for a person (Promote or Abort) after the first step.'
+    default: "false"
+  canary-step-seconds:
+    description: Seconds to pause after each canary step.
+    default: "20"
+  fail-health:
+    description: 'Set to true to make the new pods never become ready, to test a failed rollout and the rollback.'
+    default: "false"
+  watch-timeout:
+    description: Seconds to wait for the rollout to become ready.
+    default: "240"
+  poll-seconds:
+    description: Seconds between checks of the rollout.
+    default: "3"
+  state:
+    description: State from an earlier job (the state output). Not needed when the operations run in the same job.
+    default: ""
+  approval-inputs:
+    description: 'The approvalInputValues output of the approval job, for decide. It must contain the decision, Promote or Abort.'
+    default: ""
+  approval-comments:
+    description: The approver comment, shown in the log and the evidence.
+    default: ""
+  kubeconfig:
+    description: Path of a kubeconfig, for example the output of the k8s-login action.
+    default: ""
+  mode:
+    description: 'real runs Helm and kubectl. sim keeps a small simulated cluster, for tests without a cluster.'
+    default: real
+  sim-step-seconds:
+    description: Simulation mode only. Seconds the simulated canary observes each step.
+    default: "5"
+  sim-fail-at:
+    description: 'Simulation mode only. Step name at which a health check fails (rolling, preview, canary-33), or none.'
+    default: none
+
+outputs:
+  state:
+    description: Rollout state as JSON. Pass it to later jobs as the state input.
+    value: ${{ steps.run.outputs.state }}
+  needs-approval:
+    description: '"true" after watch when a person must decide (blue/green, or canary with canary-approval).'
+    value: ${{ steps.run.outputs.needs-approval }}
+  strategy:
+    description: The strategy chosen by plan.
+    value: ${{ steps.run.outputs.strategy }}
+  markdown:
+    description: Evidence page text, from summary.
+    value: ${{ steps.run.outputs.markdown }}
+  promoted:
+    description: '"true" when the new version is live, from summary.'
+    value: ${{ steps.run.outputs.promoted }}
+  outcome:
+    description: Short outcome text, for example Promoted, Aborted by approver, Failed and rolled back.
+    value: ${{ steps.run.outputs.outcome }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run one rollout operation
+      id: run
+      # The image tag is fixed here. Unify does not allow inputs inside the uses: value.
+      uses: docker://alpine/k8s:1.35.9
+      shell: sh
+      env:
+        OPERATION: ${{ inputs.operation }}
+        RELEASE: ${{ inputs.release }}
+        NAMESPACE: ${{ inputs.namespace }}
+        CHART_DIR: ${{ inputs.chart-dir }}
+        STRATEGY: ${{ inputs.strategy }}
+        VERSION: ${{ inputs.version }}
+        CANARY_STEPS: ${{ inputs.canary-steps }}
+        CANARY_APPROVAL: ${{ inputs.canary-approval }}
+        CANARY_STEP_SECONDS: ${{ inputs.canary-step-seconds }}
+        FAIL_HEALTH: ${{ inputs.fail-health }}
+        WATCH_TIMEOUT: ${{ inputs.watch-timeout }}
+        POLL_SECONDS: ${{ inputs.poll-seconds }}
+        STATE_JSON: ${{ inputs.state }}
+        APPROVAL_INPUTS: ${{ inputs.approval-inputs }}
+        APPROVAL_COMMENTS: ${{ inputs.approval-comments }}
+        KUBECONFIG: ${{ inputs.kubeconfig }}
+        MODE: ${{ inputs.mode }}
+        STEP_SECONDS: ${{ inputs.sim-step-seconds }}
+        FAIL_AT: ${{ inputs.sim-fail-at }}
+        K8S_SKIP_SETUP: "1"
+      run: |
+        set -u
+        # The script below is embedded from progressive.py by build.py, so it is pinned to this action version.
+        cat > /tmp/progressive.py <<'PYEOF'
+@@SCRIPT@@
+        PYEOF
+        python3 /tmp/progressive.py "$OPERATION"
