@@ -7,7 +7,6 @@ Runs `terraform init` and `terraform plan`, saves the plan file, and returns a s
 | Input | Default | Meaning |
 |---|---|---|
 | `working-directory` | `.` | Folder with the Terraform files, relative to the workspace |
-| `terraform-version` | `1.9.8` | Tag of the `hashicorp/terraform` image |
 | `plan-file` | `tfplan` | Name of the saved plan file |
 | `init-args` | empty | Extra `terraform init` arguments |
 | `plan-args` | empty | Extra `terraform plan` arguments |
@@ -33,6 +32,9 @@ jobs:
       - id: gate
         uses: tdesai2705/unify-custom-actions/terraform-plan-gate@v0.1.0
 ```
+
+## Terraform version
+The action runs `hashicorp/terraform:1.9.8`. The image tag is fixed inside the action, because Unify does not allow inputs inside the `uses:` value. To use another version, change the tag in `action.yaml` and release a new tag of this repo.
 
 ## Limits
 - The fingerprint covers the plan text, not Terraform's saved plan file. Unify has no built-in way to pass a file between jobs, so the apply job plans again.

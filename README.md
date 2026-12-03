@@ -33,6 +33,7 @@ Planned: `terraform-apply-if-approved`, `evidence-report`, `k8s-login`, `argo-ro
 ## How these actions are built
 - Each action is `kind: action` with `runs: using: composite`.
 - Each step runs a pinned `docker://` image, with `shell` and `run`. Inputs are read as `${{ inputs.name }}` and passed to the script as environment variables.
+- The image in `uses:` must be fixed (a static tag, or `${{ action.scm.sha }}`). Unify does not evaluate `${{ inputs.* }}` there, so a version cannot be an input.
 - Outputs map to step outputs with `value: ${{ steps.<id>.outputs.<name> }}`, and the script writes them to `$CLOUDBEES_OUTPUTS`.
 
 ## Rules for every action

@@ -7,9 +7,6 @@ inputs:
   working-directory:
     description: Directory that holds the Terraform files, relative to the workspace.
     default: "."
-  terraform-version:
-    description: Tag of the hashicorp/terraform image to run.
-    default: "1.9.8"
   plan-file:
     description: Name of the saved plan file.
     default: tfplan
@@ -36,7 +33,9 @@ runs:
   steps:
     - name: Terraform init and plan
       id: plan
-      uses: docker://hashicorp/terraform:${{ inputs.terraform-version }}
+      # The image tag is fixed here. Unify does not allow inputs inside the uses: value.
+      # To change the Terraform version, change this tag and release a new version of the action.
+      uses: docker://hashicorp/terraform:1.9.8
       shell: sh
       env:
         WORKDIR: ${{ inputs.working-directory }}
