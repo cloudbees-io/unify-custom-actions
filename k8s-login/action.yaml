@@ -1,0 +1,85 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Kubernetes login
+description: Writes a kubeconfig for a cluster from a server address, a CA certificate and a service account token, and checks that the login works. Later steps use the kubeconfig path this action returns.
+
+inputs:
+  server:
+    description: Kubernetes API server URL, for example https://my-cluster.example.com:6443.
+    required: true
+  ca-cert:
+    description: The cluster CA certificate, base64 encoded (the certificate-authority-data value).
+    required: true
+  token:
+    description: Service account token. Pass it from secrets, never as plain text.
+    required: true
+  namespace:
+    description: Default namespace for the kubeconfig.
+    default: default
+  kubeconfig-path:
+    description: Where to write the kubeconfig, relative to the workspace.
+    default: .kube/config
+  verify:
+    description: 'Set to false to skip the access check.'
+    default: "true"
+
+outputs:
+  kubeconfig:
+    description: Absolute path of the kubeconfig file. Set KUBECONFIG to this path in later steps.
+    value: ${{ steps.login.outputs.kubeconfig }}
+
+runs:
+  using: composite
+  steps:
+    - name: Write the kubeconfig and check access
+      id: login
+      # The image tag is fixed here. Unify does not allow inputs inside the uses: value.
+      uses: docker://alpine/k8s:1.35.9
+      shell: sh
+      env:
+        SERVER: ${{ inputs.server }}
+        CA_DATA: ${{ inputs.ca-cert }}
+        TOKEN: ${{ inputs.token }}
+        NAMESPACE: ${{ inputs.namespace }}
+        KUBECONFIG_PATH: ${{ inputs.kubeconfig-path }}
+        VERIFY: ${{ inputs.verify }}
+      run: |
+        set -u
+        BASE="${CLOUDBEES_WORKSPACE:-$(pwd)}"
+        FILE="$BASE/$KUBECONFIG_PATH"
+        mkdir -p "$(dirname "$FILE")"
+        umask 077
+
+        # The kubeconfig is written with a here-document, so the token never appears in a command line.
+        cat > "$FILE" <<EOF
+        apiVersion: v1
+        kind: Config
+        clusters:
+          - name: target
+            cluster:
+              server: $SERVER
+              certificate-authority-data: $CA_DATA
+        users:
+          - name: deployer
+            user:
+              token: $TOKEN
+        contexts:
+          - name: target
+            context:
+              cluster: target
+              user: deployer
+              namespace: $NAMESPACE
+        current-context: target
+        EOF
+        chmod 600 "$FILE"
+        printf '%s' "$FILE" > "$CLOUDBEES_OUTPUTS/kubeconfig"
+        echo "Kubeconfig written to $FILE (namespace $NAMESPACE)."
+
+        if [ "$VERIFY" = "true" ]; then
+          RESULT=$(kubectl --kubeconfig "$FILE" auth can-i list pods -n "$NAMESPACE" 2>&1 || true)
+          echo "Can this login list pods in $NAMESPACE? $RESULT"
+          if [ "$RESULT" != "yes" ]; then
+            echo "The login check did not return yes. Check the server address, the CA and the token."
+            exit 1
+          fi
+        fi
