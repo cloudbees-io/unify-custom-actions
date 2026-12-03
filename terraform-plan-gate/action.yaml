@@ -22,7 +22,7 @@ inputs:
 
 outputs:
   summary:
-    description: The plan summary line, for example "Plan: 2 to add, 0 to change, 0 to destroy."
+    description: 'The plan summary line, for example "Plan: 2 to add, 0 to change, 0 to destroy."'
     value: ${{ steps.plan.outputs.summary }}
   plan-hash:
     description: SHA-256 fingerprint of the plan text (the saved-plan hint lines are left out).
