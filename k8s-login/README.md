@@ -9,6 +9,7 @@ Writes a kubeconfig for a cluster from a server address, a CA certificate and a 
 | `server` | required | Kubernetes API server URL |
 | `ca-cert` | required | CA certificate, base64 (the `certificate-authority-data` value) |
 | `token` | required | Service account token, pass it from `secrets` |
+| `tls-server-name` | empty | Name to check in the server certificate, for when you reach the API by an address that is not on the certificate |
 | `namespace` | `default` | Default namespace in the kubeconfig |
 | `kubeconfig-path` | `.kube/config` | Where to write the file, relative to the workspace |
 | `verify` | `true` | `false` skips the access check |

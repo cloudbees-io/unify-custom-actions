@@ -13,6 +13,9 @@ inputs:
   token:
     description: Service account token. Pass it from secrets, never as plain text.
     required: true
+  tls-server-name:
+    description: Optional. The name to check in the server certificate when you reach the API by an address that is not on the certificate.
+    default: ""
   namespace:
     description: Default namespace for the kubeconfig.
     default: default
@@ -40,6 +43,7 @@ runs:
         SERVER: ${{ inputs.server }}
         CA_DATA: ${{ inputs.ca-cert }}
         TOKEN: ${{ inputs.token }}
+        TLS_NAME: ${{ inputs.tls-server-name }}
         NAMESPACE: ${{ inputs.namespace }}
         KUBECONFIG_PATH: ${{ inputs.kubeconfig-path }}
         VERIFY: ${{ inputs.verify }}
@@ -50,6 +54,9 @@ runs:
         mkdir -p "$(dirname "$FILE")"
         umask 077
 
+        TLS_LINE=""
+        if [ -n "$TLS_NAME" ]; then TLS_LINE="tls-server-name: $TLS_NAME"; fi
+
         # The kubeconfig is written with a here-document, so the token never appears in a command line.
         cat > "$FILE" <<EOF
         apiVersion: v1
@@ -59,6 +66,7 @@ runs:
             cluster:
               server: $SERVER
               certificate-authority-data: $CA_DATA
+              $TLS_LINE
         users:
           - name: deployer
             user:
