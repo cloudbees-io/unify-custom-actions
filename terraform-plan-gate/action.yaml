@@ -115,8 +115,10 @@ runs:
         SUMMARY=$(grep -E '^Plan:|^No changes' plan.txt | head -1)
         [ -n "$SUMMARY" ] || SUMMARY="Plan did not report a summary"
 
-        # The saved-plan hint lines differ between runs, so they are left out of the fingerprint.
-        HASH=$(grep -v -e 'Saved the plan' -e 'terraform apply' plan.txt | sha256sum | cut -d' ' -f1)
+        # The fingerprint is a hash of the saved plan as 'terraform show' prints it. The raw plan output is not used,
+        # because its 'Refreshing state' lines come out in a different order between runs, which changed the hash for an identical plan.
+        PLAN_TEXT=$(terraform show -no-color "$PLAN_FILE") || { echo "terraform show failed, cannot fingerprint the plan"; exit 1; }
+        HASH=$(printf '%s' "$PLAN_TEXT" | sha256sum | cut -d' ' -f1)
 
         CHANGES=true
         case "$SUMMARY" in

@@ -114,8 +114,9 @@ runs:
         cat plan.txt
         [ "$RC" -eq 0 ] || exit "$RC"
 
-        # Same fingerprint rule as terraform-plan-gate (saved-plan hint lines left out).
-        NEW_HASH=$(grep -v -e 'Saved the plan' -e 'terraform apply' plan.txt | sha256sum | cut -d' ' -f1)
+        # Same fingerprint rule as terraform-plan-gate: a hash of 'terraform show' of the saved plan.
+        PLAN_TEXT=$(terraform show -no-color "$PLAN_FILE") || { echo "terraform show failed, cannot fingerprint the plan"; exit 1; }
+        NEW_HASH=$(printf '%s' "$PLAN_TEXT" | sha256sum | cut -d' ' -f1)
         APPROVED=$(printf '%s' "$APPROVED_HASH" | tr -d '[:space:]')
         printf '%s' "$NEW_HASH" > "$CLOUDBEES_OUTPUTS/plan-hash"
 

@@ -46,7 +46,7 @@ jobs:
 The action runs `hashicorp/terraform:1.10.5`. The image tag is fixed inside the action, because Unify does not allow inputs inside the `uses:` value. To use another version, change the tag in `action.yaml` and release a new tag of this repo.
 
 ## Limits
-- The fingerprint covers the plan text, not Terraform's saved plan file. Unify has no built-in way to pass a file between jobs, so the apply job plans again.
+- The fingerprint is a hash of `terraform show` of the saved plan (the plan as Terraform renders it, in a fixed order). It is not a hash of the raw plan output, because the "Refreshing state" lines in that output can come in a different order between two runs of the same plan, which made an identical plan look changed (found in a drift test on AWS). Unify has no built-in way to pass a file between jobs, so the apply job plans again.
 - Cloud login is not done here. Pass credentials as `env-vars` from an earlier step (for example a Vault or OIDC step) or from secrets.
 
 ## Tested
