@@ -111,6 +111,7 @@ runs:
         # shellcheck disable=SC2086
         terraform plan -input=false -no-color -lock-timeout="$LOCK_TIMEOUT" -out="$PLAN_FILE" "$@" $PLAN_ARGS > plan.txt 2>&1
         RC=$?
+        echo "terraform plan exit code: $RC, output lines: $(wc -l < plan.txt | tr -d ' ')"
         cat plan.txt
         [ "$RC" -eq 0 ] || exit "$RC"
 
