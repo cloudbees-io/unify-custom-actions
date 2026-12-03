@@ -1,0 +1,29 @@
+# The Service that real traffic uses. Argo Rollouts points it at the right pods.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  selector:
+    app: {{ .Release.Name }}
+  ports:
+    - port: 80
+      targetPort: 8080
+{{- if eq .Values.strategy "bluegreen" }}
+---
+# Blue/green only: the new version is reachable here before any live traffic moves to it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-preview
+  labels:
+    app: {{ .Release.Name }}
+spec:
+  selector:
+    app: {{ .Release.Name }}
+  ports:
+    - port: 80
+      targetPort: 8080
+{{- end }}

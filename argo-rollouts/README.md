@@ -1,0 +1,55 @@
+# argo-rollouts
+
+Drives a rolling, blue/green or canary rollout with Helm and Argo Rollouts, one operation at a time. It is a workaround until Unify has a native Argo Rollouts action. Unify orchestrates, gates and records; Helm and Argo Rollouts do the work.
+
+## Operations (run in this order)
+
+| Operation | What it does |
+|---|---|
+| `plan` | Reads the live Helm revision and the rollout. Stops if an earlier rollout is unfinished. |
+| `start` | Runs `helm upgrade --install` with the strategy and the new version. |
+| `watch` | Waits until the rollout is ready, or paused for a decision (blue/green, or canary with `canary-approval`). Sets `needs-approval`. |
+| `decide` | Reads the approver's decision (`Promote` or `Abort`) and promotes or aborts. An abort ends the step red, so the release does not move on. |
+| `revert` | After a failure or an abort: aborts the rollout and rolls Helm back to the previous revision. Run it with `if: ${{ always() }}`. |
+| `summary` | Builds the outcome text for an evidence page. Run it with `if: ${{ always() }}`. |
+
+State is kept in `.state/state.json` in the workspace (same job) and in the `state` output (pass it to another job as the `state` input).
+
+## Inputs
+
+See `action.yaml`. The main ones: `operation`, `release`, `namespace`, `chart-dir`, `strategy` (`rolling`, `bluegreen`, `canary`), `version`, `canary-steps`, `canary-approval`, `kubeconfig` (from `k8s-login`), `approval-inputs`, `mode` (`real` or `sim`).
+
+## Example (one job)
+
+```yaml
+steps:
+  - uses: cloudbees-io/checkout@v2
+  - id: login
+    uses: tdesai2705/unify-custom-actions/k8s-login@main
+    with:
+      server: ${{ vars.K8S_SERVER }}
+      ca-cert: ${{ vars.K8S_CA }}
+      token: ${{ secrets.K8S_TOKEN }}
+      namespace: my-namespace
+  - uses: tdesai2705/unify-custom-actions/argo-rollouts@main
+    with: { operation: plan, strategy: bluegreen, version: 1.2.3, release: my-app, namespace: my-namespace, kubeconfig: "${{ steps.login.outputs.kubeconfig }}" }
+  # then start, watch, an approval job, decide, and revert and summary with if: always()
+```
+
+In a real pipeline the approval is a separate job (manual approval with a `decision` choice input `Promote` or `Abort`), so `watch` and `decide` run in different jobs and pass `state` between them.
+
+## The chart
+`chart/progressive-app/` is a small example chart (a Rollout for all three strategies, plus the services). Copy it to your repo, or use your own chart: it must create an Argo Rollout named after the release and accept the values the script sets (`strategy`, `version`, `failHealth`, `canary.stepSeconds`, `canary.approval`, `canary.steps`). The Argo Rollouts controller must be installed in the cluster.
+
+## How it runs
+The action downloads `progressive.py` from this repository at the exact commit of the action (`action.scm.sha`), then runs one operation in the `alpine/k8s` image (Helm, kubectl, Python). The runner needs internet access to `raw.githubusercontent.com`, and this repository must be public (or the download must be changed).
+
+## Limits
+- Not an official Argo Rollouts integration. The script is ours and needs an owner.
+- Reject on the approval job (instead of choosing Abort) skips the later steps, because job-level `always()` is not supported. Use the `decision` choice.
+- Without a traffic router, canary traffic follows the pod count.
+- Helm 4 needs `--server-side=false` because Argo owns the Service selector. The script handles it.
+- `setup` in the script is not used by this action. Use `k8s-login`.
+
+## Tested
+See the status table in the repository README.

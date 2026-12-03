@@ -1,0 +1,15 @@
+# One chart, three delivery strategies.
+strategy: rolling      # rolling | bluegreen | canary
+version: "1.0.0"       # what the app reports; changing it creates a new rollout
+replicas: 3
+failHealth: false      # true = pods never become Ready (a real failed rollout)
+progressDeadlineSeconds: 60   # Argo marks the rollout Degraded after this long without progress
+canary:
+  steps: "33,66"       # traffic percentages of the canary steps; 100% always follows the last one
+  stepSeconds: 20      # pause after each traffic step
+  approval: false      # true = the first pause (after 33%) has no duration: a person decides Promote or Abort
+blueGreen:
+  scaleDownDelaySeconds: 30
+image:
+  repository: busybox
+  tag: "1.37"

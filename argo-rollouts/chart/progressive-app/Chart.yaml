@@ -1,0 +1,6 @@
+apiVersion: v2
+name: progressive-app
+description: Tiny demo web app that can roll out as rolling, blue/green or canary (Argo Rollouts), with a real health-failure switch.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
