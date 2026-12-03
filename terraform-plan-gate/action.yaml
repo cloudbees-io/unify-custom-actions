@@ -1,0 +1,80 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Terraform plan gate
+description: Runs terraform init and plan, then returns the plan summary and a fingerprint (hash) of the plan text, so a later job can apply only the plan a person approved.
+
+inputs:
+  working-directory:
+    description: Directory that holds the Terraform files, relative to the workspace.
+    default: "."
+  terraform-version:
+    description: Tag of the hashicorp/terraform image to run.
+    default: "1.9.8"
+  plan-file:
+    description: Name of the saved plan file.
+    default: tfplan
+  init-args:
+    description: Extra arguments for terraform init, for example -backend-config=backend.hcl.
+    default: ""
+  plan-args:
+    description: Extra arguments for terraform plan, for example -var-file=dev.tfvars.
+    default: ""
+
+outputs:
+  summary:
+    description: The plan summary line, for example "Plan: 2 to add, 0 to change, 0 to destroy."
+    value: ${{ steps.plan.outputs.summary }}
+  plan-hash:
+    description: SHA-256 fingerprint of the plan text (the saved-plan hint lines are left out).
+    value: ${{ steps.plan.outputs.plan-hash }}
+  has-changes:
+    description: '"true" when the plan contains changes, "false" when there are none.'
+    value: ${{ steps.plan.outputs.has-changes }}
+
+runs:
+  using: composite
+  steps:
+    - name: Terraform init and plan
+      id: plan
+      uses: docker://hashicorp/terraform:${{ inputs.terraform-version }}
+      shell: sh
+      env:
+        WORKDIR: ${{ inputs.working-directory }}
+        PLAN_FILE: ${{ inputs.plan-file }}
+        INIT_ARGS: ${{ inputs.init-args }}
+        PLAN_ARGS: ${{ inputs.plan-args }}
+      run: |
+        set -u
+        cd "$WORKDIR"
+
+        # init and plan write to files first, so a failure is never hidden by a pipe.
+        # The extra arguments are split on purpose (word splitting).
+        # shellcheck disable=SC2086
+        terraform init -input=false -no-color $INIT_ARGS > init.txt 2>&1
+        RC=$?
+        cat init.txt
+        [ "$RC" -eq 0 ] || exit "$RC"
+
+        # shellcheck disable=SC2086
+        terraform plan -input=false -no-color -out="$PLAN_FILE" $PLAN_ARGS > plan.txt 2>&1
+        RC=$?
+        cat plan.txt
+        [ "$RC" -eq 0 ] || exit "$RC"
+
+        SUMMARY=$(grep -E '^Plan:|^No changes' plan.txt | head -1)
+        [ -n "$SUMMARY" ] || SUMMARY="Plan did not report a summary"
+
+        # The saved-plan hint lines differ between runs, so they are left out of the fingerprint.
+        HASH=$(grep -v -e 'Saved the plan' -e 'terraform apply' plan.txt | sha256sum | cut -d' ' -f1)
+
+        CHANGES=true
+        case "$SUMMARY" in
+          "No changes"*) CHANGES=false ;;
+        esac
+
+        # printf, not echo, so the value has no trailing newline.
+        printf '%s' "$SUMMARY" > "$CLOUDBEES_OUTPUTS/summary"
+        printf '%s' "$HASH" > "$CLOUDBEES_OUTPUTS/plan-hash"
+        printf '%s' "$CHANGES" > "$CLOUDBEES_OUTPUTS/has-changes"
+        echo "Plan summary: $SUMMARY"
+        echo "Plan fingerprint: $HASH"
