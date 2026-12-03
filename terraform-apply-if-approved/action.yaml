@@ -70,6 +70,8 @@ runs:
         PLAN_ARGS: ${{ inputs.plan-args }}
       run: |
         set -u
+        # The shell may stop at the first failing command, so each exit code is captured with '|| RC=$?'.
+        RC=0
         # Every declared output exists even when a step below fails. Nothing is applied until the very end.
         for NAME in applied plan-hash state-serial-before state-serial-after; do : > "$CLOUDBEES_OUTPUTS/$NAME"; done
         printf '%s' false > "$CLOUDBEES_OUTPUTS/applied"
@@ -94,8 +96,7 @@ runs:
           [ -n "$LINE" ] && set -- "$@" "-backend-config=$LINE"
         done < "$TMP/backend.lst"
         # shellcheck disable=SC2086
-        terraform init -input=false -no-color "$@" $INIT_ARGS > init.txt 2>&1
-        RC=$?
+        terraform init -input=false -no-color "$@" $INIT_ARGS > init.txt 2>&1 || RC=$?
         cat init.txt
         [ "$RC" -eq 0 ] || exit "$RC"
 
@@ -109,8 +110,7 @@ runs:
           [ -n "$LINE" ] && set -- "$@" "-var-file=$LINE"
         done < "$TMP/var.lst"
         # shellcheck disable=SC2086
-        terraform plan -input=false -no-color -lock-timeout="$LOCK_TIMEOUT" -out="$PLAN_FILE" "$@" $PLAN_ARGS > plan.txt 2>&1
-        RC=$?
+        terraform plan -input=false -no-color -lock-timeout="$LOCK_TIMEOUT" -out="$PLAN_FILE" "$@" $PLAN_ARGS > plan.txt 2>&1 || RC=$?
         echo "terraform plan exit code: $RC, output lines: $(wc -l < plan.txt | tr -d ' ')"
         cat plan.txt
         [ "$RC" -eq 0 ] || exit "$RC"
@@ -132,8 +132,7 @@ runs:
         fi
 
         echo "The new plan is identical to the approved plan. Applying."
-        terraform apply -input=false -no-color -lock-timeout="$LOCK_TIMEOUT" "$PLAN_FILE" > apply.txt 2>&1
-        RC=$?
+        terraform apply -input=false -no-color -lock-timeout="$LOCK_TIMEOUT" "$PLAN_FILE" > apply.txt 2>&1 || RC=$?
         cat apply.txt
         [ "$RC" -eq 0 ] || exit "$RC"
 
