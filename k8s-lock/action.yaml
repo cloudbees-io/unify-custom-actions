@@ -1,0 +1,157 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Kubernetes lock
+description: A simple deploy lock kept in a Kubernetes ConfigMap, so two runs do not deploy to the same place at once. Unify has no built-in concurrency lock.
+
+inputs:
+  operation:
+    description: 'acquire, release or status.'
+    required: true
+  name:
+    description: Name of the lock, for example the environment or the application. The ConfigMap is called lock-NAME.
+    required: true
+  namespace:
+    description: Namespace for the lock ConfigMap.
+    default: default
+  holder:
+    description: Who holds the lock. Empty means the id of the current run.
+    default: ""
+  wait-seconds:
+    description: How long acquire waits for a held lock before it fails. 0 fails at once.
+    default: "0"
+  poll-seconds:
+    description: Seconds between attempts while waiting.
+    default: "5"
+  stale-after-seconds:
+    description: A lock older than this is treated as left behind by a crashed run and is taken over. 0 means never.
+    default: "7200"
+  force:
+    description: 'Set to true so release removes a lock that someone else holds.'
+    default: "false"
+  kubeconfig:
+    description: Path of a kubeconfig, for example the output of the k8s-login action.
+    default: ""
+
+outputs:
+  acquired:
+    description: '"true" when acquire got the lock (or release removed it), otherwise "false".'
+    value: ${{ steps.lock.outputs.acquired }}
+  holder:
+    description: The holder of the lock after the operation (empty when no lock exists).
+    value: ${{ steps.lock.outputs.holder }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run the lock operation
+      id: lock
+      # The image tag is fixed here. Unify does not allow inputs inside the uses: value.
+      uses: docker://alpine/k8s:1.35.9
+      shell: sh
+      env:
+        OPERATION: ${{ inputs.operation }}
+        LOCK_NAME: ${{ inputs.name }}
+        NAMESPACE: ${{ inputs.namespace }}
+        HOLDER_INPUT: ${{ inputs.holder }}
+        RUN_ID: ${{ cloudbees.run_id }}
+        WAIT: ${{ inputs.wait-seconds }}
+        POLL: ${{ inputs.poll-seconds }}
+        STALE: ${{ inputs.stale-after-seconds }}
+        FORCE: ${{ inputs.force }}
+        KUBECONFIG: ${{ inputs.kubeconfig }}
+      run: |
+        set -u
+        # Every declared output must exist after every run, so create them first.
+        printf '%s' false > "$CLOUDBEES_OUTPUTS/acquired"
+        printf '%s' "" > "$CLOUDBEES_OUTPUTS/holder"
+
+        CM="lock-$LOCK_NAME"
+        HOLDER="${HOLDER_INPUT:-$RUN_ID}"
+        [ -n "$HOLDER" ] || { echo "No holder: set the holder input."; exit 1; }
+
+        read_field() {
+          kubectl get configmap "$CM" -n "$NAMESPACE" -o "jsonpath={.data.$1}" 2>/dev/null || true
+        }
+        exists() {
+          kubectl get configmap "$CM" -n "$NAMESPACE" > /dev/null 2>&1
+        }
+
+        case "$OPERATION" in
+          acquire)
+            END=$(( $(date +%s) + WAIT ))
+            while true; do
+              NOW=$(date +%s)
+              # Creating the ConfigMap is atomic: only one run can succeed while it does not exist.
+              if kubectl create -f - > /dev/null 2>&1 <<EOF
+        apiVersion: v1
+        kind: ConfigMap
+        metadata:
+          name: $CM
+          namespace: $NAMESPACE
+          labels:
+            app.kubernetes.io/managed-by: k8s-lock-action
+        data:
+          holder: "$HOLDER"
+          since: "$NOW"
+        EOF
+              then
+                echo "Lock $LOCK_NAME acquired by $HOLDER."
+                printf '%s' true > "$CLOUDBEES_OUTPUTS/acquired"
+                printf '%s' "$HOLDER" > "$CLOUDBEES_OUTPUTS/holder"
+                exit 0
+              fi
+
+              CUR=$(read_field holder)
+              SINCE=$(read_field since)
+              AGE=$(( NOW - ${SINCE:-$NOW} ))
+              if [ "$CUR" = "$HOLDER" ]; then
+                echo "Lock $LOCK_NAME is already held by $HOLDER (same holder)."
+                printf '%s' true > "$CLOUDBEES_OUTPUTS/acquired"
+                printf '%s' "$HOLDER" > "$CLOUDBEES_OUTPUTS/holder"
+                exit 0
+              fi
+              if [ "$STALE" -gt 0 ] && [ "$AGE" -gt "$STALE" ]; then
+                echo "Lock $LOCK_NAME is held by $CUR for $AGE seconds, longer than $STALE. Treating it as stale and taking it over."
+                kubectl delete configmap "$CM" -n "$NAMESPACE" > /dev/null 2>&1 || true
+                continue
+              fi
+              if [ "$NOW" -ge "$END" ]; then
+                echo "Lock $LOCK_NAME is held by $CUR for $AGE seconds. Not acquired."
+                printf '%s' "$CUR" > "$CLOUDBEES_OUTPUTS/holder"
+                exit 1
+              fi
+              echo "Lock $LOCK_NAME is held by $CUR for $AGE seconds. Waiting."
+              sleep "$POLL"
+            done
+            ;;
+          release)
+            if ! exists; then
+              echo "Lock $LOCK_NAME does not exist, nothing to release."
+              printf '%s' true > "$CLOUDBEES_OUTPUTS/acquired"
+              exit 0
+            fi
+            CUR=$(read_field holder)
+            if [ "$CUR" != "$HOLDER" ] && [ "$FORCE" != "true" ]; then
+              echo "Lock $LOCK_NAME is held by $CUR, not by $HOLDER. Not released. Use force to remove it."
+              printf '%s' "$CUR" > "$CLOUDBEES_OUTPUTS/holder"
+              exit 1
+            fi
+            kubectl delete configmap "$CM" -n "$NAMESPACE" > /dev/null
+            echo "Lock $LOCK_NAME released."
+            printf '%s' true > "$CLOUDBEES_OUTPUTS/acquired"
+            ;;
+          status)
+            if exists; then
+              CUR=$(read_field holder)
+              SINCE=$(read_field since)
+              echo "Lock $LOCK_NAME is held by $CUR since $SINCE ($(( $(date +%s) - ${SINCE:-0} )) seconds ago)."
+              printf '%s' "$CUR" > "$CLOUDBEES_OUTPUTS/holder"
+            else
+              echo "Lock $LOCK_NAME is free."
+            fi
+            ;;
+          *)
+            echo "Unknown operation $OPERATION. Use acquire, release or status."
+            exit 2
+            ;;
+        esac
