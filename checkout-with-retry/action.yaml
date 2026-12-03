@@ -1,0 +1,41 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Checkout with retry
+description: Checks out the code. If the first attempt fails, waits and falls back to checking out the branch by name. EXPERIMENTAL, a workaround for pull request runs that fail with "not our ref".
+
+inputs:
+  ref:
+    description: Ref for the first attempt. Empty means the ref the event names (the default of the native checkout).
+    default: ""
+  fallback-ref:
+    description: Ref for the second attempt, by default the branch of the run.
+    default: ${{ cloudbees.scm.ref }}
+  retry-wait-seconds:
+    description: Seconds to wait before the second attempt.
+    default: "10"
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout, first attempt
+      id: first
+      continue-on-error: true
+      uses: cloudbees-io/checkout@v2
+      with:
+        ref: ${{ inputs.ref }}
+
+    - name: Wait before the second attempt
+      if: ${{ steps.first.outcome == 'failure' }}
+      uses: docker://alpine:3.20
+      shell: sh
+      env:
+        WAIT: ${{ inputs.retry-wait-seconds }}
+      run: |
+        echo "The first checkout failed. Waiting $WAIT seconds before the second attempt."
+        sleep "$WAIT"
+
+    - name: Checkout, second attempt by branch name
+      if: ${{ steps.first.outcome == 'failure' }}
+      uses: cloudbees-io/checkout@v2
+      with:
+        ref: ${{ inputs.fallback-ref }}

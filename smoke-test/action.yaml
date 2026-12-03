@@ -1,0 +1,77 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Smoke test
+description: Calls a URL until it returns the expected status (and optional text), with retries. Use it before promoting a new version. Unify has no built-in verification step.
+
+inputs:
+  url:
+    description: The URL to call.
+    required: true
+  expected-status:
+    description: The HTTP status that counts as healthy.
+    default: "200"
+  contains:
+    description: Optional text that must appear in the response body.
+    default: ""
+  retries:
+    description: Number of attempts.
+    default: "5"
+  delay-seconds:
+    description: Seconds to wait between attempts.
+    default: "5"
+  timeout-seconds:
+    description: Seconds to wait for one response.
+    default: "10"
+
+outputs:
+  passed:
+    description: '"true" when the check passed, otherwise "false".'
+    value: ${{ steps.check.outputs.passed }}
+  status:
+    description: The last HTTP status that was returned.
+    value: ${{ steps.check.outputs.status }}
+
+runs:
+  using: composite
+  steps:
+    - name: Call the URL until it is healthy
+      id: check
+      uses: docker://alpine:3.20
+      shell: sh
+      env:
+        URL: ${{ inputs.url }}
+        EXPECTED: ${{ inputs.expected-status }}
+        CONTAINS: ${{ inputs.contains }}
+        RETRIES: ${{ inputs.retries }}
+        DELAY: ${{ inputs.delay-seconds }}
+        TIMEOUT: ${{ inputs.timeout-seconds }}
+      run: |
+        set -u
+        apk add --no-cache curl > /dev/null 2>&1 || { echo "Could not install curl."; exit 1; }
+
+        PASSED=false
+        CODE=000
+        ATTEMPT=1
+        while [ "$ATTEMPT" -le "$RETRIES" ]; do
+          CODE=$(curl -s -o body.txt -w '%{http_code}' --max-time "$TIMEOUT" "$URL" || true)
+          if [ "$CODE" = "$EXPECTED" ]; then
+            if [ -z "$CONTAINS" ] || grep -qF -- "$CONTAINS" body.txt; then
+              PASSED=true
+              break
+            fi
+            echo "Attempt $ATTEMPT of $RETRIES: status $CODE, but the expected text was not found."
+          else
+            echo "Attempt $ATTEMPT of $RETRIES: status $CODE (expected $EXPECTED)."
+          fi
+          ATTEMPT=$((ATTEMPT + 1))
+          if [ "$ATTEMPT" -le "$RETRIES" ]; then sleep "$DELAY"; fi
+        done
+
+        printf '%s' "$PASSED" > "$CLOUDBEES_OUTPUTS/passed"
+        printf '%s' "$CODE" > "$CLOUDBEES_OUTPUTS/status"
+        if [ "$PASSED" = "true" ]; then
+          echo "Smoke test passed: status $CODE."
+        else
+          echo "Smoke test failed after $RETRIES attempts. Last status: $CODE."
+          exit 1
+        fi

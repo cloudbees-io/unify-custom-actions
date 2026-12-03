@@ -1,0 +1,71 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Deploy record
+description: After a deploy, records the deployed artifact version in Unify and publishes a short evidence page (component, version, environment, strategy).
+
+inputs:
+  environment:
+    description: Name of the target environment in Unify.
+    required: true
+  artifact-id:
+    description: Artifact id to register as deployed (from the release manifest or the build).
+    default: ""
+  component:
+    description: Component name shown on the evidence page.
+    default: ""
+  version:
+    description: Version shown on the evidence page.
+    default: ""
+  strategy:
+    description: Deploy strategy shown on the evidence page, for example rolling, blueGreen or canary.
+    default: ""
+  notes:
+    description: Extra Markdown added to the evidence page.
+    default: ""
+  register:
+    description: 'Set to false to skip registering the artifact and only publish the evidence.'
+    default: "true"
+
+outputs:
+  markdown:
+    description: The Markdown that was published.
+    value: ${{ steps.build.outputs.markdown }}
+
+runs:
+  using: composite
+  steps:
+    - name: Register the deployed artifact in Unify
+      if: ${{ inputs.register == 'true' && inputs.artifact-id != '' }}
+      uses: cloudbees-io/register-deployed-artifact@v2
+      with:
+        artifact-id: ${{ inputs.artifact-id }}
+        target-environment: ${{ inputs.environment }}
+
+    - name: Build the evidence page
+      id: build
+      uses: docker://alpine:3.20
+      shell: sh
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+        COMPONENT: ${{ inputs.component }}
+        VERSION: ${{ inputs.version }}
+        STRATEGY: ${{ inputs.strategy }}
+        NOTES: ${{ inputs.notes }}
+      run: |
+        set -u
+        {
+          printf '## Deployed environment\n'
+          if [ -n "$COMPONENT" ]; then printf '**Component:** %s\n' "$COMPONENT"; fi
+          if [ -n "$VERSION" ]; then printf '**Version:** %s\n' "$VERSION"; fi
+          printf '**Environment:** %s\n' "$ENVIRONMENT"
+          if [ -n "$STRATEGY" ]; then printf '**Strategy:** %s\n' "$STRATEGY"; fi
+          if [ -n "$NOTES" ]; then printf '\n%s\n' "$NOTES"; fi
+        } > report.md
+        cat report.md
+        head -c 3900 report.md > "$CLOUDBEES_OUTPUTS/markdown"
+
+    - name: Publish the evidence item
+      uses: cloudbees-io/publish-evidence-item@v1
+      with:
+        format: MARKDOWN
+        content: ${{ steps.build.outputs.markdown }}
