@@ -25,7 +25,7 @@ runs:
         ref: ${{ inputs.ref }}
 
     - name: Wait before the second attempt
-      if: ${{ steps.first.outcome == 'failure' }}
+      if: ${{ steps.first.outputs.commit == '' }}
       uses: docker://alpine:3.20
       shell: sh
       env:
@@ -35,7 +35,7 @@ runs:
         sleep "$WAIT"
 
     - name: Checkout, second attempt by branch name
-      if: ${{ steps.first.outcome == 'failure' }}
+      if: ${{ steps.first.outputs.commit == '' }}
       uses: cloudbees-io/checkout@v2
       with:
         ref: ${{ inputs.fallback-ref }}
