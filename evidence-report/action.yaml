@@ -1,0 +1,63 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Evidence report
+description: Builds a short Markdown evidence page (title, result table, optional details) and publishes it as a Unify evidence item.
+
+inputs:
+  title:
+    description: Title of the evidence page.
+    required: true
+  status:
+    description: 'Optional: success or failure. Adds a result mark to the title.'
+    default: ""
+  rows:
+    description: 'One check per line as name|result, for example Format|Passed.'
+    default: ""
+  details:
+    description: Extra Markdown added below the table.
+    default: ""
+
+outputs:
+  markdown:
+    description: The Markdown that was published.
+    value: ${{ steps.build.outputs.markdown }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build the report
+      id: build
+      uses: docker://alpine:3.20
+      shell: sh
+      env:
+        TITLE: ${{ inputs.title }}
+        STATUS: ${{ inputs.status }}
+        ROWS: ${{ inputs.rows }}
+        DETAILS: ${{ inputs.details }}
+      run: |
+        set -u
+        case "$STATUS" in
+          success) MARK="✅ " ;;
+          failure) MARK="❌ " ;;
+          *) MARK="" ;;
+        esac
+        {
+          printf '# %s%s\n\n' "$MARK" "$TITLE"
+          if [ -n "$ROWS" ]; then
+            printf '| Check | Result |\n|---|---|\n'
+            printf '%s\n' "$ROWS" | while IFS='|' read -r NAME RESULT; do
+              if [ -n "$NAME" ]; then printf '| %s | %s |\n' "$NAME" "$RESULT"; fi
+            done
+            printf '\n'
+          fi
+          if [ -n "$DETAILS" ]; then printf '%s\n' "$DETAILS"; fi
+        } > report.md
+        cat report.md
+        # Evidence content is kept short on purpose.
+        head -c 3900 report.md > "$CLOUDBEES_OUTPUTS/markdown"
+
+    - name: Publish the evidence item
+      uses: cloudbees-io/publish-evidence-item@v1
+      with:
+        format: MARKDOWN
+        content: ${{ steps.build.outputs.markdown }}

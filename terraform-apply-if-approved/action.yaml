@@ -1,0 +1,82 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Terraform apply if approved
+description: Plans again and applies only if the new plan is identical to the approved plan (same fingerprint). Use it after a manual approval and the terraform-plan-gate action.
+
+inputs:
+  approved-plan-hash:
+    description: Fingerprint returned by terraform-plan-gate for the plan that was approved.
+    required: true
+  working-directory:
+    description: Directory that holds the Terraform files, relative to the workspace.
+    default: "."
+  plan-file:
+    description: Name of the saved plan file.
+    default: tfplan
+  init-args:
+    description: Extra arguments for terraform init, for example -backend-config=backend.hcl.
+    default: ""
+  plan-args:
+    description: Extra arguments for terraform plan, for example -var-file=dev.tfvars.
+    default: ""
+
+outputs:
+  applied:
+    description: '"true" when the plan was applied, "false" when it was not.'
+    value: ${{ steps.apply.outputs.applied }}
+  plan-hash:
+    description: Fingerprint of the new plan.
+    value: ${{ steps.apply.outputs.plan-hash }}
+
+runs:
+  using: composite
+  steps:
+    - name: Plan again, compare with the approved plan, apply
+      id: apply
+      # The image tag is fixed here. Unify does not allow inputs inside the uses: value.
+      uses: docker://hashicorp/terraform:1.9.8
+      shell: sh
+      env:
+        APPROVED_HASH: ${{ inputs.approved-plan-hash }}
+        WORKDIR: ${{ inputs.working-directory }}
+        PLAN_FILE: ${{ inputs.plan-file }}
+        INIT_ARGS: ${{ inputs.init-args }}
+        PLAN_ARGS: ${{ inputs.plan-args }}
+      run: |
+        set -u
+        cd "$WORKDIR"
+
+        # Safe default: nothing applied until the very end.
+        printf '%s' false > "$CLOUDBEES_OUTPUTS/applied"
+
+        # shellcheck disable=SC2086
+        terraform init -input=false -no-color $INIT_ARGS > init.txt 2>&1
+        RC=$?
+        cat init.txt
+        [ "$RC" -eq 0 ] || exit "$RC"
+
+        # shellcheck disable=SC2086
+        terraform plan -input=false -no-color -out="$PLAN_FILE" $PLAN_ARGS > plan.txt 2>&1
+        RC=$?
+        cat plan.txt
+        [ "$RC" -eq 0 ] || exit "$RC"
+
+        # Same fingerprint rule as terraform-plan-gate (saved-plan hint lines left out).
+        NEW_HASH=$(grep -v -e 'Saved the plan' -e 'terraform apply' plan.txt | sha256sum | cut -d' ' -f1)
+        APPROVED=$(printf '%s' "$APPROVED_HASH" | tr -d '[:space:]')
+        printf '%s' "$NEW_HASH" > "$CLOUDBEES_OUTPUTS/plan-hash"
+
+        if [ "$NEW_HASH" != "$APPROVED" ]; then
+          echo "The plan changed after approval, so nothing is applied."
+          echo "Approved fingerprint: $APPROVED"
+          echo "New fingerprint:      $NEW_HASH"
+          exit 1
+        fi
+
+        echo "The new plan is identical to the approved plan. Applying."
+        terraform apply -input=false -no-color "$PLAN_FILE" > apply.txt 2>&1
+        RC=$?
+        cat apply.txt
+        [ "$RC" -eq 0 ] || exit "$RC"
+
+        printf '%s' true > "$CLOUDBEES_OUTPUTS/applied"
