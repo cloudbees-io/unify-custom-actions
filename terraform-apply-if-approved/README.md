@@ -9,8 +9,13 @@ Plans again and applies only if the new plan is identical to the plan a person a
 | `approved-plan-hash` | required | Fingerprint returned by `terraform-plan-gate` for the approved plan |
 | `working-directory` | `.` | Folder with the Terraform files, relative to the workspace |
 | `plan-file` | `tfplan` | Name of the saved plan file |
-| `init-args` | empty | Extra `terraform init` arguments |
-| `plan-args` | empty | Extra `terraform plan` arguments |
+| `backend-config` | empty | One `-backend-config` value per line. Use the same values as in `terraform-plan-gate` |
+| `var-file` | empty | One variable file per line. Same values as in the plan |
+| `workspace` | empty | Terraform workspace (created if missing). Same value as in the plan |
+| `env-vars` | empty | `KEY=VALUE` per line, exported for Terraform. Values are never printed |
+| `lock-timeout` | `120s` | How long to wait for the state lock |
+| `init-args` | empty | Extra `terraform init` arguments (split on spaces) |
+| `plan-args` | empty | Extra `terraform plan` arguments. Same values as in the plan, for example `-destroy` |
 
 ## Outputs
 
@@ -18,6 +23,8 @@ Plans again and applies only if the new plan is identical to the plan a person a
 |---|---|
 | `applied` | `true` when the plan was applied, `false` otherwise |
 | `plan-hash` | Fingerprint of the new plan |
+| `state-serial-before` | Remote state serial before the apply |
+| `state-serial-after` | Remote state serial after the apply (empty when nothing was applied) |
 
 If the fingerprint does not match, nothing is applied and the step fails.
 
@@ -31,7 +38,7 @@ jobs:
     steps:
       - uses: cloudbees-io/checkout@v2
       - id: gate
-        uses: tdesai2705/unify-custom-actions/terraform-plan-gate@v0.1.0
+        uses: tdesai2705/unify-custom-actions/terraform-plan-gate@v0.3.0
 
   approval:
     needs: plan
@@ -44,7 +51,7 @@ jobs:
     needs: [plan, approval]
     steps:
       - uses: cloudbees-io/checkout@v2
-      - uses: tdesai2705/unify-custom-actions/terraform-apply-if-approved@main
+      - uses: tdesai2705/unify-custom-actions/terraform-apply-if-approved@v0.3.0
         with:
           approved-plan-hash: ${{ needs.plan.outputs.plan-hash }}
 ```
@@ -57,7 +64,7 @@ The action runs `hashicorp/terraform:1.9.8`. The image tag is fixed inside the a
 
 ## Limits
 - It compares the plan text, not Terraform's saved plan file. Each job has its own workspace, so the apply job plans again.
-- State and credentials are not handled here. Configure a remote backend and cloud login in earlier steps. With a remote state, a real change between approval and apply makes the fingerprint differ, and the apply stops. That is intended.
+- Cloud login is not done here. Pass credentials as `env-vars`. With a remote state, a real change between approval and apply makes the fingerprint differ, and the apply stops. That is intended.
 
 ## Tested
 See the status table in the repository README.

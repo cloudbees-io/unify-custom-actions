@@ -1,7 +1,7 @@
 apiVersion: automation.cloudbees.io/v1alpha1
 kind: action
 name: Terraform plan gate
-description: Runs terraform init and plan, then returns the plan summary and a fingerprint (hash) of the plan text, so a later job can apply only the plan a person approved.
+description: Runs terraform init and plan against the configured backend, then returns the plan summary, a fingerprint (hash) of the plan text and the state serial, so a later job can apply only the plan a person approved.
 
 inputs:
   working-directory:
@@ -10,11 +10,26 @@ inputs:
   plan-file:
     description: Name of the saved plan file.
     default: tfplan
+  backend-config:
+    description: 'One -backend-config value per line, either key=value or a file path, for example "namespace=tf-lab" or "dev.tfbackend".'
+    default: ""
+  var-file:
+    description: One variable file per line (passed as -var-file).
+    default: ""
+  workspace:
+    description: Terraform workspace to select (created if it does not exist). Leave empty for the default workspace.
+    default: ""
+  env-vars:
+    description: 'Environment variables for Terraform, one KEY=VALUE per line (for example KUBE_CONFIG_PATH=... or AWS_REGION=...). Pass secrets from the secrets context of the workflow. Values are never printed.'
+    default: ""
+  lock-timeout:
+    description: How long to wait for the state lock, for example 120s.
+    default: "120s"
   init-args:
-    description: Extra arguments for terraform init, for example -backend-config=backend.hcl.
+    description: Extra arguments for terraform init (split on spaces).
     default: ""
   plan-args:
-    description: Extra arguments for terraform plan, for example -var-file=dev.tfvars.
+    description: Extra arguments for terraform plan (split on spaces), for example -destroy or -var=replicas=2.
     default: ""
 
 outputs:
@@ -27,6 +42,9 @@ outputs:
   has-changes:
     description: '"true" when the plan contains changes, "false" when there are none.'
     value: ${{ steps.plan.outputs.has-changes }}
+  state-serial:
+    description: Serial number of the remote state at plan time (empty when there is no state yet).
+    value: ${{ steps.plan.outputs.state-serial }}
 
 runs:
   using: composite
@@ -40,22 +58,56 @@ runs:
       env:
         WORKDIR: ${{ inputs.working-directory }}
         PLAN_FILE: ${{ inputs.plan-file }}
+        BACKEND_CONFIG: ${{ inputs.backend-config }}
+        VAR_FILES: ${{ inputs.var-file }}
+        TF_WORKSPACE_NAME: ${{ inputs.workspace }}
+        ENV_VARS: ${{ inputs.env-vars }}
+        LOCK_TIMEOUT: ${{ inputs.lock-timeout }}
         INIT_ARGS: ${{ inputs.init-args }}
         PLAN_ARGS: ${{ inputs.plan-args }}
       run: |
         set -u
+        # Every declared output exists even when a step below fails.
+        for NAME in summary plan-hash has-changes state-serial; do : > "$CLOUDBEES_OUTPUTS/$NAME"; done
+
+        TMP=$(mktemp -d) || { echo "Could not create a temporary directory"; exit 1; }
+
+        # Environment variables for Terraform (KEY=VALUE per line). Read from a file, not a pipe, so the exports stay.
+        printf '%s\n' "$ENV_VARS" > "$TMP/env.lst"
+        while IFS= read -r LINE; do
+          [ -n "$LINE" ] || continue
+          case "$LINE" in
+            *=*) export "$LINE" ;;
+            *) echo "env-vars: a line without = was ignored" ;;
+          esac
+        done < "$TMP/env.lst"
+
         cd "$WORKDIR"
 
-        # init and plan write to files first, so a failure is never hidden by a pipe.
-        # The extra arguments are split on purpose (word splitting).
+        # init arguments from backend-config, one per line.
+        printf '%s\n' "$BACKEND_CONFIG" > "$TMP/backend.lst"
+        set --
+        while IFS= read -r LINE; do
+          [ -n "$LINE" ] && set -- "$@" "-backend-config=$LINE"
+        done < "$TMP/backend.lst"
         # shellcheck disable=SC2086
-        terraform init -input=false -no-color $INIT_ARGS > init.txt 2>&1
+        terraform init -input=false -no-color "$@" $INIT_ARGS > init.txt 2>&1
         RC=$?
         cat init.txt
         [ "$RC" -eq 0 ] || exit "$RC"
 
+        if [ -n "$TF_WORKSPACE_NAME" ]; then
+          terraform workspace select -or-create "$TF_WORKSPACE_NAME" || exit 1
+        fi
+
+        # plan arguments from var-file, one per line.
+        printf '%s\n' "$VAR_FILES" > "$TMP/var.lst"
+        set --
+        while IFS= read -r LINE; do
+          [ -n "$LINE" ] && set -- "$@" "-var-file=$LINE"
+        done < "$TMP/var.lst"
         # shellcheck disable=SC2086
-        terraform plan -input=false -no-color -out="$PLAN_FILE" $PLAN_ARGS > plan.txt 2>&1
+        terraform plan -input=false -no-color -lock-timeout="$LOCK_TIMEOUT" -out="$PLAN_FILE" "$@" $PLAN_ARGS > plan.txt 2>&1
         RC=$?
         cat plan.txt
         [ "$RC" -eq 0 ] || exit "$RC"
@@ -71,9 +123,15 @@ runs:
           "No changes"*) CHANGES=false ;;
         esac
 
+        # State serial of the remote state (empty when no state exists yet).
+        SERIAL=$(terraform state pull 2>/dev/null | grep -m1 '"serial"' | tr -dc '0-9')
+
         # printf, not echo, so the value has no trailing newline.
         printf '%s' "$SUMMARY" > "$CLOUDBEES_OUTPUTS/summary"
         printf '%s' "$HASH" > "$CLOUDBEES_OUTPUTS/plan-hash"
         printf '%s' "$CHANGES" > "$CLOUDBEES_OUTPUTS/has-changes"
+        printf '%s' "$SERIAL" > "$CLOUDBEES_OUTPUTS/state-serial"
         echo "Plan summary: $SUMMARY"
         echo "Plan fingerprint: $HASH"
+        echo "State serial at plan time: ${SERIAL:-none}"
+        rm -rf "$TMP"

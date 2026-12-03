@@ -1,7 +1,7 @@
 apiVersion: automation.cloudbees.io/v1alpha1
 kind: action
 name: Terraform apply if approved
-description: Plans again and applies only if the new plan is identical to the approved plan (same fingerprint). Use it after a manual approval and the terraform-plan-gate action.
+description: Plans again against the same backend and applies only if the new plan is identical to the approved plan (same fingerprint). Use it after a manual approval and the terraform-plan-gate action. Returns the state serial before and after the apply.
 
 inputs:
   approved-plan-hash:
@@ -13,11 +13,26 @@ inputs:
   plan-file:
     description: Name of the saved plan file.
     default: tfplan
+  backend-config:
+    description: 'One -backend-config value per line, either key=value or a file path. Use the same values as in terraform-plan-gate.'
+    default: ""
+  var-file:
+    description: One variable file per line (passed as -var-file). Use the same values as in terraform-plan-gate.
+    default: ""
+  workspace:
+    description: Terraform workspace to select (created if it does not exist). Use the same value as in terraform-plan-gate.
+    default: ""
+  env-vars:
+    description: 'Environment variables for Terraform, one KEY=VALUE per line. Pass secrets from the secrets context of the workflow. Values are never printed.'
+    default: ""
+  lock-timeout:
+    description: How long to wait for the state lock, for example 120s.
+    default: "120s"
   init-args:
-    description: Extra arguments for terraform init, for example -backend-config=backend.hcl.
+    description: Extra arguments for terraform init (split on spaces).
     default: ""
   plan-args:
-    description: Extra arguments for terraform plan, for example -var-file=dev.tfvars.
+    description: Extra arguments for terraform plan (split on spaces). Use the same values as in terraform-plan-gate, for example -destroy.
     default: ""
 
 outputs:
@@ -27,6 +42,12 @@ outputs:
   plan-hash:
     description: Fingerprint of the new plan.
     value: ${{ steps.apply.outputs.plan-hash }}
+  state-serial-before:
+    description: Serial number of the remote state before the apply (empty when there was no state).
+    value: ${{ steps.apply.outputs.state-serial-before }}
+  state-serial-after:
+    description: Serial number of the remote state after the apply (empty when the plan was not applied).
+    value: ${{ steps.apply.outputs.state-serial-after }}
 
 runs:
   using: composite
@@ -40,23 +61,55 @@ runs:
         APPROVED_HASH: ${{ inputs.approved-plan-hash }}
         WORKDIR: ${{ inputs.working-directory }}
         PLAN_FILE: ${{ inputs.plan-file }}
+        BACKEND_CONFIG: ${{ inputs.backend-config }}
+        VAR_FILES: ${{ inputs.var-file }}
+        TF_WORKSPACE_NAME: ${{ inputs.workspace }}
+        ENV_VARS: ${{ inputs.env-vars }}
+        LOCK_TIMEOUT: ${{ inputs.lock-timeout }}
         INIT_ARGS: ${{ inputs.init-args }}
         PLAN_ARGS: ${{ inputs.plan-args }}
       run: |
         set -u
-        cd "$WORKDIR"
-
-        # Safe default: nothing applied until the very end.
+        # Every declared output exists even when a step below fails. Nothing is applied until the very end.
+        for NAME in applied plan-hash state-serial-before state-serial-after; do : > "$CLOUDBEES_OUTPUTS/$NAME"; done
         printf '%s' false > "$CLOUDBEES_OUTPUTS/applied"
 
+        TMP=$(mktemp -d) || { echo "Could not create a temporary directory"; exit 1; }
+
+        # Environment variables for Terraform (KEY=VALUE per line). Read from a file, not a pipe, so the exports stay.
+        printf '%s\n' "$ENV_VARS" > "$TMP/env.lst"
+        while IFS= read -r LINE; do
+          [ -n "$LINE" ] || continue
+          case "$LINE" in
+            *=*) export "$LINE" ;;
+            *) echo "env-vars: a line without = was ignored" ;;
+          esac
+        done < "$TMP/env.lst"
+
+        cd "$WORKDIR"
+
+        printf '%s\n' "$BACKEND_CONFIG" > "$TMP/backend.lst"
+        set --
+        while IFS= read -r LINE; do
+          [ -n "$LINE" ] && set -- "$@" "-backend-config=$LINE"
+        done < "$TMP/backend.lst"
         # shellcheck disable=SC2086
-        terraform init -input=false -no-color $INIT_ARGS > init.txt 2>&1
+        terraform init -input=false -no-color "$@" $INIT_ARGS > init.txt 2>&1
         RC=$?
         cat init.txt
         [ "$RC" -eq 0 ] || exit "$RC"
 
+        if [ -n "$TF_WORKSPACE_NAME" ]; then
+          terraform workspace select -or-create "$TF_WORKSPACE_NAME" || exit 1
+        fi
+
+        printf '%s\n' "$VAR_FILES" > "$TMP/var.lst"
+        set --
+        while IFS= read -r LINE; do
+          [ -n "$LINE" ] && set -- "$@" "-var-file=$LINE"
+        done < "$TMP/var.lst"
         # shellcheck disable=SC2086
-        terraform plan -input=false -no-color -out="$PLAN_FILE" $PLAN_ARGS > plan.txt 2>&1
+        terraform plan -input=false -no-color -lock-timeout="$LOCK_TIMEOUT" -out="$PLAN_FILE" "$@" $PLAN_ARGS > plan.txt 2>&1
         RC=$?
         cat plan.txt
         [ "$RC" -eq 0 ] || exit "$RC"
@@ -66,6 +119,9 @@ runs:
         APPROVED=$(printf '%s' "$APPROVED_HASH" | tr -d '[:space:]')
         printf '%s' "$NEW_HASH" > "$CLOUDBEES_OUTPUTS/plan-hash"
 
+        BEFORE=$(terraform state pull 2>/dev/null | grep -m1 '"serial"' | tr -dc '0-9')
+        printf '%s' "$BEFORE" > "$CLOUDBEES_OUTPUTS/state-serial-before"
+
         if [ "$NEW_HASH" != "$APPROVED" ]; then
           echo "The plan changed after approval, so nothing is applied."
           echo "Approved fingerprint: $APPROVED"
@@ -74,9 +130,13 @@ runs:
         fi
 
         echo "The new plan is identical to the approved plan. Applying."
-        terraform apply -input=false -no-color "$PLAN_FILE" > apply.txt 2>&1
+        terraform apply -input=false -no-color -lock-timeout="$LOCK_TIMEOUT" "$PLAN_FILE" > apply.txt 2>&1
         RC=$?
         cat apply.txt
         [ "$RC" -eq 0 ] || exit "$RC"
 
+        AFTER=$(terraform state pull 2>/dev/null | grep -m1 '"serial"' | tr -dc '0-9')
+        printf '%s' "$AFTER" > "$CLOUDBEES_OUTPUTS/state-serial-after"
+        echo "State serial: ${BEFORE:-none} -> ${AFTER:-none}"
         printf '%s' true > "$CLOUDBEES_OUTPUTS/applied"
+        rm -rf "$TMP"
