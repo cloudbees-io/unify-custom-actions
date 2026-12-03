@@ -1,0 +1,73 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Deploy window check
+description: Fails (or warns) when the current time, in UTC, is outside the allowed deploy window. Unify has no built-in deploy window, so this step enforces one.
+
+inputs:
+  allowed-days:
+    description: 'Allowed weekdays as numbers, comma separated, 1 is Monday and 7 is Sunday, for example 1,2,3,4.'
+    default: "1,2,3,4,5,6,7"
+  start-hour:
+    description: First allowed hour in UTC (0 to 23).
+    default: "0"
+  end-hour:
+    description: Last allowed hour in UTC (0 to 23), inclusive.
+    default: "23"
+  mode:
+    description: 'fail stops the run outside the window, warn only prints a warning.'
+    default: fail
+  override-weekday:
+    description: For tests only. Pretend today is this weekday (1 to 7).
+    default: ""
+  override-hour:
+    description: For tests only. Pretend the current UTC hour is this value (0 to 23).
+    default: ""
+
+outputs:
+  allowed:
+    description: '"true" when the time is inside the window, otherwise "false".'
+    value: ${{ steps.check.outputs.allowed }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the deploy window
+      id: check
+      uses: docker://alpine:3.20
+      shell: sh
+      env:
+        ALLOWED_DAYS: ${{ inputs.allowed-days }}
+        START_HOUR: ${{ inputs.start-hour }}
+        END_HOUR: ${{ inputs.end-hour }}
+        MODE: ${{ inputs.mode }}
+        OVERRIDE_DAY: ${{ inputs.override-weekday }}
+        OVERRIDE_HOUR: ${{ inputs.override-hour }}
+      run: |
+        set -u
+        DAY=$(date -u +%u)
+        HOUR=$(date -u +%H)
+        [ -z "$OVERRIDE_DAY" ] || DAY="$OVERRIDE_DAY"
+        [ -z "$OVERRIDE_HOUR" ] || HOUR="$OVERRIDE_HOUR"
+        # Remove a leading zero so the shell reads the hour as a decimal number.
+        HOUR=$((10#$HOUR))
+
+        DAY_OK=false
+        for D in $(printf '%s' "$ALLOWED_DAYS" | tr ',' ' '); do
+          [ "$D" = "$DAY" ] && DAY_OK=true
+        done
+        HOUR_OK=false
+        if [ "$HOUR" -ge "$START_HOUR" ] && [ "$HOUR" -le "$END_HOUR" ]; then HOUR_OK=true; fi
+
+        echo "Now (UTC): weekday $DAY, hour $HOUR. Allowed days: $ALLOWED_DAYS. Allowed hours: $START_HOUR to $END_HOUR."
+        if [ "$DAY_OK" = "true" ] && [ "$HOUR_OK" = "true" ]; then
+          printf '%s' true > "$CLOUDBEES_OUTPUTS/allowed"
+          echo "Inside the deploy window."
+        else
+          printf '%s' false > "$CLOUDBEES_OUTPUTS/allowed"
+          if [ "$MODE" = "warn" ]; then
+            echo "WARNING: outside the deploy window."
+          else
+            echo "Outside the deploy window. Stopping."
+            exit 1
+          fi
+        fi

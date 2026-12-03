@@ -1,0 +1,44 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Read release manifest
+description: Reads one artifact from the release manifest and returns its id, version and deploy flag, so a deploy workflow does not need a manual image tag input.
+
+inputs:
+  manifest:
+    description: The release manifest JSON, usually the manifest input of the release workflow.
+    required: true
+  component:
+    description: Component name, the first key in the manifest.
+    required: true
+  artifact:
+    description: Artifact name, the second key in the manifest.
+    required: true
+
+outputs:
+  id:
+    description: Artifact id.
+    value: ${{ steps.read.outputs.id }}
+  version:
+    description: Artifact version.
+    value: ${{ steps.read.outputs.version }}
+  deploy:
+    description: '"true" when the manifest marks this artifact to be deployed, otherwise "false".'
+    value: ${{ steps.read.outputs.deploy }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read the artifact from the manifest
+      id: read
+      uses: docker://alpine:3.20
+      shell: sh
+      env:
+        ART_ID: ${{ fromJSON(inputs.manifest)[inputs.component][inputs.artifact].id }}
+        ART_VERSION: ${{ fromJSON(inputs.manifest)[inputs.component][inputs.artifact].version }}
+        ART_DEPLOY: ${{ fromJSON(inputs.manifest)[inputs.component][inputs.artifact].deploy }}
+      run: |
+        set -u
+        printf '%s' "$ART_ID" > "$CLOUDBEES_OUTPUTS/id"
+        printf '%s' "$ART_VERSION" > "$CLOUDBEES_OUTPUTS/version"
+        printf '%s' "$ART_DEPLOY" > "$CLOUDBEES_OUTPUTS/deploy"
+        echo "artifact id=[$ART_ID] version=[$ART_VERSION] deploy=[$ART_DEPLOY]"
