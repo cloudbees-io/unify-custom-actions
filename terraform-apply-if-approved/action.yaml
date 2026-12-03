@@ -55,7 +55,7 @@ runs:
     - name: Plan again, compare with the approved plan, apply
       id: apply
       # The image tag is fixed here. Unify does not allow inputs inside the uses: value.
-      uses: docker://hashicorp/terraform:1.9.8
+      uses: docker://hashicorp/terraform:1.10.5
       shell: sh
       env:
         APPROVED_HASH: ${{ inputs.approved-plan-hash }}

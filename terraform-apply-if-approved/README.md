@@ -60,7 +60,7 @@ jobs:
 Pass the fingerprint from the plan job's output, as in the example. If you type one by hand in a workflow, put it in quotes: YAML reads a value made only of digits as a number (an all-zero value becomes `0`).
 
 ## Terraform version
-The action runs `hashicorp/terraform:1.9.8`. The image tag is fixed inside the action, because Unify does not allow inputs inside the `uses:` value.
+The action runs `hashicorp/terraform:1.10.5`. The image tag is fixed inside the action, because Unify does not allow inputs inside the `uses:` value.
 
 ## Limits
 - It compares the plan text, not Terraform's saved plan file. Each job has its own workspace, so the apply job plans again.
