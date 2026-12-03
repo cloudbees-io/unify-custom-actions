@@ -46,6 +46,9 @@ Planned, not built yet: `argo-rollouts`, `k8s-lock`, `argocd-sync` (an existing 
 - Outputs map to step outputs with `value: ${{ steps.<id>.outputs.<name> }}`, and scripts write them to `$CLOUDBEES_OUTPUTS` (use `printf '%s'`, no trailing newline).
 - The image in `uses:` must be fixed (a static tag, or `${{ action.scm.sha }}`). Unify does not evaluate `${{ inputs.* }}` there, so a tool version cannot be an input.
 - Inside an action, a step exposes only `steps.<id>.outputs`, not `.outcome`. To react to a failed step, use `continue-on-error: true` and test an output of that step.
+- Every output an action declares must exist after every run of the step that feeds it. If a run does not write one, the step fails with "steps.<id>.outputs.<name> is undefined". Write all declared outputs on every run (for example create them empty first).
+- `action.scm.sha` can be used in the `uses:` value only, not in a step's `env`. So an action cannot read its own commit; embed what it needs instead.
+- Cluster access with a TLS name: a login by an address that is not on the cluster certificate needs `tls-server-name` (this showed up as a failed login against a local k3s cluster).
 - `if:` on steps inside an action works. A composite action can call native actions such as `publish-evidence-item`.
 - A value in an input that looks like a number is read as a number (an all-zero hash becomes `0`). Quote such values.
 - An unquoted `: ` inside a YAML description breaks the action file. Quote those descriptions.

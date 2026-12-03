@@ -113,6 +113,9 @@ runs:
         K8S_SKIP_SETUP: "1"
       run: |
         set -u
+        # Unify needs every declared output to exist after every run of this step, so create them empty first.
+        # The script writes the real values over them.
+        for NAME in state needs-approval strategy markdown promoted outcome; do : > "$CLOUDBEES_OUTPUTS/$NAME"; done
         # The script below is embedded from progressive.py by build.py, so it is pinned to this action version.
         cat > /tmp/progressive.py <<'PYEOF'
         #!/usr/bin/env python3
