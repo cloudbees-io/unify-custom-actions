@@ -2,3 +2,8 @@ __pycache__/
 *.pyc
 .state/
 .DS_Store
+argocd-sync/tests/tmp/
+argocd-sync/tests/run.sh
+argocd-sync/tests/gate.sh
+argocd-sync/tests/last_post.json
+argocd-sync/tests/last_post.json.rollback

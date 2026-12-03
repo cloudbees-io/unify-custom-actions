@@ -1,0 +1,534 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: 'Argo CD deploy and verify'
+description: 'Deploys through Argo CD and proves the result: syncs (or waits for) one or more applications, waits until they are Synced and Healthy, optionally verifies the live image, rolls back a failed manual-sync app, registers the deployed artifact in Unify and publishes evidence with real values.'
+
+inputs:
+  server-url:
+    description: "Base URL of the Argo CD server, for example https://argocd.example.com. Must be reachable from the runner (for a private Argo CD, run the job on an Edge Runner)."
+    required: true
+  token:
+    description: "Argo CD API token (an account or project token). Pass it from a secret. Needs get on the applications, plus sync for the sync operation and for rollback."
+    required: true
+  app-name:
+    description: "Name of one Argo CD application. Use app-names for several."
+    required: false
+    default: ''
+  app-names:
+    description: "Comma-separated names of several applications, processed in order. The action stops at the first one that fails. Overrides app-name."
+    required: false
+    default: ''
+  operation:
+    description: "sync = trigger a sync, then wait (unless wait is false). wait = do not sync, only wait until the app is Synced and Healthy (use after a git push to an auto-sync app). status = read the status once, no waiting (a drift check)."
+    required: false
+    default: 'sync'
+  revision:
+    description: "For sync: the git revision to sync to (default: the app's target revision). For wait: wait until the app has synced this commit (full or abbreviated sha)."
+    required: false
+    default: ''
+  expected-image:
+    description: "Optional full image reference (for example myuser/app:1.2.3). The action keeps waiting until a live container runs exactly this image, so an old version that is still Healthy is never reported as a success. It fails (timeout) if the image never appears."
+    required: false
+    default: ''
+  rollback-on-failure:
+    description: "true to roll a failed sync back to the last earlier deployment in the app history. Only for apps with manual sync: Argo CD does not allow rollback while auto-sync is on. The failed change stays in git until you revert it."
+    required: false
+    default: 'false'
+  register-deployed-artifact:
+    description: "true to register the deployment in Unify (needs artifact-id and target-environment). Only done when the result is succeeded."
+    required: false
+    default: 'false'
+  artifact-id:
+    description: "The Unify artifact id (from the release manifest), used when register-deployed-artifact is true."
+    required: false
+    default: ''
+  target-environment:
+    description: "The Unify environment name, used when register-deployed-artifact is true."
+    required: false
+    default: ''
+  publish-evidence:
+    description: "true to publish an evidence item with the real result (also when the deploy failed)."
+    required: false
+    default: 'false'
+  labels:
+    description: "Optional extra labels for the registered deployment, comma-separated (for example team-payments,CHG123). Unify allows at most 20 labels of at most 20 characters each; the action checks this first. The action always adds mechanism=argocd. Note that Unify keeps labels per artifact version, so labels from every environment the version is deployed to add up; use labels that stay true for the whole version. The git commit is in the evidence, per environment."
+    required: false
+    default: ''
+  evidence-title:
+    description: "Heading of the evidence item."
+    required: false
+    default: 'Argo CD deployment evidence'
+  evidence-details:
+    description: "Extra markdown lines placed at the top of the evidence item, for example the environment, image and git commit."
+    required: false
+    default: ''
+  prune:
+    description: "true to delete resources that are no longer in git (sync only)."
+    required: false
+    default: 'false'
+  force:
+    description: "true to use a force apply (sync only)."
+    required: false
+    default: 'false'
+  dry-run:
+    description: "true to run the sync as a dry run (sync only). Health is not waited for."
+    required: false
+    default: 'false'
+  refresh:
+    description: "true to ask Argo CD to refresh the app from git before the first check, so a fresh commit is seen right away."
+    required: false
+    default: 'true'
+  wait:
+    description: "true to wait for the result. When false, the sync is requested and the action returns."
+    required: false
+    default: 'true'
+  wait-for-health:
+    description: "true to also wait until the app is Healthy and Synced after the sync operation succeeded."
+    required: false
+    default: 'true'
+  fail-on-error:
+    description: "true to fail the action when the deploy fails, the app is Degraded, the live image does not match, or the wait times out. Outputs, registration and evidence are handled first."
+    required: false
+    default: 'true'
+  timeout-seconds:
+    description: "Longest time to wait for each application."
+    required: false
+    default: '600'
+  poll-seconds:
+    description: "Seconds between status checks."
+    required: false
+    default: '5'
+  ca-cert:
+    description: "Optional PEM text of a private CA certificate to trust for the Argo CD server (pass it from a secret or a variable)."
+    required: false
+    default: ''
+  insecure-skip-tls-verify:
+    description: "true to skip TLS certificate checks. For labs only, do not use in production."
+    required: false
+    default: 'false'
+
+outputs:
+  succeeded:
+    value: ${{ steps.run.outputs.succeeded }}
+    description: 'true when every application finished and reached the wanted state, otherwise false.'
+  result:
+    value: ${{ steps.run.outputs.final }}
+    description: 'succeeded, failed, timeout or requested (sync requested, not waited for). With several apps: the result of the last one processed.'
+  sync-status:
+    value: ${{ steps.run.outputs.sync-status }}
+    description: 'The sync status last seen: Synced, OutOfSync or Unknown.'
+  health-status:
+    value: ${{ steps.run.outputs.health-status }}
+    description: 'The health status last seen: Healthy, Progressing, Degraded, Suspended, Missing or Unknown.'
+  operation-phase:
+    value: ${{ steps.run.outputs.operation-phase }}
+    description: 'The phase of the sync operation: Succeeded, Failed, Error, Running or empty when no operation ran.'
+  revision:
+    value: ${{ steps.run.outputs.revision }}
+    description: 'The git revision the app is synced to, as reported by Argo CD.'
+  message:
+    value: ${{ steps.run.outputs.message }}
+    description: 'The reason for the result: the operation message, or why the wait stopped.'
+  results:
+    value: ${{ steps.run.outputs.results }}
+    description: 'JSON array with one entry per application: app, result, sync, health, revision, message, image, rollback, seconds.'
+  image-verified:
+    value: ${{ steps.run.outputs.image-verified }}
+    description: 'true or false when expected-image was set, otherwise empty.'
+  rolled-back:
+    value: ${{ steps.run.outputs.rolled-back }}
+    description: 'true when a failed deployment was rolled back, otherwise false.'
+  rollback-note:
+    value: ${{ steps.run.outputs.rollback-note }}
+    description: 'What happened with the rollback (or why it was skipped).'
+  evidence:
+    value: ${{ steps.run.outputs.evidence }}
+    description: 'The markdown that was published as evidence (empty when publish-evidence is false).'
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      name: Argo CD deploy and verify
+      uses: docker://alpine:3.20
+      run: |
+        set -u
+        if command -v apk >/dev/null 2>&1; then apk add --no-cache curl jq ca-certificates >/dev/null; fi
+
+        out="${CLOUDBEES_OUTPUTS:?}"
+        work="$(mktemp -d "${TMPDIR:-/tmp}/argocd.XXXXXX")"
+        trap 'rm -rf "$work"' EXIT
+        : > "$work/rows.jsonl"
+
+        # curl ignores an uppercase HTTP_PROXY for plain http, so copy the uppercase proxy variables to lowercase when the lowercase ones are not set.
+        proxy_seen=""
+        for pv in http_proxy https_proxy no_proxy all_proxy; do
+          up="$(printf '%s' "$pv" | tr 'a-z' 'A-Z')"
+          eval "lowv=\${${pv}:-}"; eval "upv=\${${up}:-}"
+          if [ -z "$lowv" ] && [ -n "$upv" ]; then export "$pv=$upv"; fi
+          if [ -n "$lowv$upv" ]; then proxy_seen="${proxy_seen} ${pv}"; fi
+        done
+        [ -n "$proxy_seen" ] && echo "Proxy settings found in the environment (values not printed):${proxy_seen}"
+
+        # The token is read from the environment and is never printed.
+        fail() { echo "Argo CD: $1" >&2; exit 1; }
+        put() { printf '%s' "$2" > "$out/$1"; }
+        isbool() { case "$2" in true|false) ;; *) fail "$1 must be true or false." ;; esac; }
+
+        # 1. Check the inputs
+        [ -n "${INPUT_TOKEN:-}" ] || fail "the token input is empty."
+        names="${INPUT_APP_NAMES:-}"
+        [ -n "$names" ] || names="${INPUT_APP_NAME:-}"
+        names="$(printf '%s' "$names" | tr ',' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')"
+        [ -n "$names" ] || fail "set app-name (one application) or app-names (a comma-separated list)."
+        napps=0
+        for a in $names; do
+          case "$a" in *[!A-Za-z0-9._-]*) fail "application names may only contain letters, digits, dot, dash and underscore." ;; esac
+          napps=$((napps + 1))
+        done
+        base="${INPUT_SERVER_URL:-}"
+        case "$base" in http://*|https://*) ;; *) fail "server-url must start with http:// or https://." ;; esac
+        base="${base%/}"
+        op="${INPUT_OPERATION:-sync}"
+        case "$op" in sync|wait|status) ;; *) fail "operation must be sync, wait or status." ;; esac
+        revision="${INPUT_REVISION:-}"
+        case "$revision" in *[!A-Za-z0-9._/@^~-]*) fail "revision contains characters that are not allowed." ;; esac
+        expected="${INPUT_EXPECTED_IMAGE:-}"
+        case "$expected" in *[!A-Za-z0-9._/:@-]*) fail "expected-image contains characters that are not allowed (letters, digits and . _ / : @ - only). Value received: '$(printf '%s' "$expected" | cut -c1-200 | tr -c 'A-Za-z0-9._/:@-' '?')' (? marks a character that is not allowed). Pass a plain image reference such as myuser/app:1.2.3." ;; esac
+        for pair in prune:PRUNE force:FORCE dry-run:DRY_RUN refresh:REFRESH wait:WAIT wait-for-health:WAIT_FOR_HEALTH fail-on-error:FAIL_ON_ERROR insecure-skip-tls-verify:INSECURE_SKIP_TLS_VERIFY rollback-on-failure:ROLLBACK_ON_FAILURE register-deployed-artifact:REGISTER_DEPLOYED_ARTIFACT publish-evidence:PUBLISH_EVIDENCE; do
+          n="${pair%%:*}"; v="${pair##*:}"
+          eval "val=\${INPUT_${v}:-}"
+          [ -n "$val" ] || continue
+          isbool "$n" "$val"
+        done
+        if [ "${INPUT_REGISTER_DEPLOYED_ARTIFACT:-false}" = "true" ]; then
+          [ -n "${INPUT_ARTIFACT_ID:-}" ] || fail "register-deployed-artifact is true but artifact-id is empty."
+          [ -n "${INPUT_TARGET_ENVIRONMENT:-}" ] || fail "register-deployed-artifact is true but target-environment is empty."
+        fi
+        user_labels="$(printf '%s' "${INPUT_LABELS:-}" | tr -d ' \n\r')"
+        if [ -n "$user_labels" ]; then
+          oldifs="$IFS"; IFS=','
+          nlabels=1  # mechanism=argocd is added by the action
+          for l in $user_labels; do
+            [ -n "$l" ] || continue
+            [ "${#l}" -le 20 ] || fail "label ${l} is longer than 20 characters (the limit of register-deployed-artifact)."
+            nlabels=$((nlabels + 1))
+          done
+          IFS="$oldifs"
+          [ "$nlabels" -le 20 ] || fail "too many labels: register-deployed-artifact allows 20 per artifact version, and the action adds 1."
+        fi
+        case "${INPUT_POLL_SECONDS:-5}" in ''|*[!0-9]*) fail "poll-seconds must be a whole number." ;; esac
+        case "${INPUT_TIMEOUT_SECONDS:-600}" in ''|*[!0-9]*) fail "timeout-seconds must be a whole number." ;; esac
+        poll="${INPUT_POLL_SECONDS:-5}"; [ "$poll" -ge 1 ] || poll=1
+        limit="${INPUT_TIMEOUT_SECONDS:-600}"
+        want_rollback="${INPUT_ROLLBACK_ON_FAILURE:-false}"
+        dry="${INPUT_DRY_RUN:-false}"
+        refresh_mode="no"; [ "${INPUT_REFRESH:-true}" = "true" ] && refresh_mode="refresh"
+        if [ -n "${INPUT_CA_CERT:-}" ]; then printf '%s\n' "$INPUT_CA_CERT" > "$work/ca.pem"; fi
+        if [ "${INPUT_INSECURE_SKIP_TLS_VERIFY:-false}" = "true" ]; then echo "Warning: TLS certificate checks are off."; fi
+
+        # api METHOD PATH [JSON body] -> sets $code, writes $work/resp.json
+        # (HTTPS_PROXY / NO_PROXY from the environment are honored by curl)
+        api() {
+          _m="$1"; _p="$2"; _b="${3:-}"
+          set -- -s -m 30 -o "$work/resp.json" -w '%{http_code}' -X "$_m" -H "Authorization: Bearer ${INPUT_TOKEN}" -H "Accept: application/json"
+          if [ -f "$work/ca.pem" ]; then set -- "$@" --cacert "$work/ca.pem"; fi
+          if [ "${INPUT_INSECURE_SKIP_TLS_VERIFY:-false}" = "true" ]; then set -- "$@" -k; fi
+          if [ -n "$_b" ]; then set -- "$@" -H "Content-Type: application/json" -d "$_b"; fi
+          # The "|| ..." keeps a failing curl from ending the script when the runner uses "sh -e".
+          curl_rc=0
+          code="$(curl "$@" "${base}${_p}")" || curl_rc=$?
+          if [ "$curl_rc" -ne 0 ]; then code="error"; fi
+        }
+        apperr() { # human text for a failed call
+          case "$1" in
+            401) echo "the server refused the token (HTTP 401). Check the token and that it has not expired." ;;
+            403) echo "the token is not allowed to do this (HTTP 403). It needs get on the application, and sync for the sync operation and rollback." ;;
+            404) echo "application ${app} was not found (HTTP 404), or the token cannot see it." ;;
+            error)
+              case "${curl_rc:-0}" in
+                60|51|58|59|77|83) echo "the certificate of ${base} is not trusted (curl error ${curl_rc}). If Argo CD uses a private CA, pass the CA certificate (PEM text) in ca-cert, or let the Edge Runner trust it with trust_bundle. Also check that the host name in server-url matches the certificate." ;;
+                35|66) echo "the TLS handshake with ${base} failed (curl error ${curl_rc}). Check that server-url uses the right scheme and port (https for a TLS port)." ;;
+                6) echo "could not resolve the host name in ${base} (curl error 6). Check the URL and DNS, and the proxy settings when a proxy is needed." ;;
+                7) echo "the connection to ${base} was refused or the proxy refused it (curl error 7). Check the port, the firewall and the proxy address." ;;
+                28) echo "the connection to ${base} timed out (curl error 28). Check the network path, the firewall and the proxy." ;;
+                *) echo "could not reach ${base} (curl error ${curl_rc:-?}). Check the URL, the network path (use an Edge Runner for a private Argo CD), the proxy and the CA certificate." ;;
+              esac ;;
+            *) echo "the server answered HTTP $1: $(jq -r '.message // .error // empty' "$work/resp.json" 2>/dev/null | cut -c1-300)" ;;
+          esac
+        }
+        parse() { # read the fields we use out of $work/app.json
+          sync_status="$(jq -r '.status.sync.status // "Unknown"' "$work/app.json")"
+          health="$(jq -r '.status.health.status // "Unknown"' "$work/app.json")"
+          rev="$(jq -r '.status.sync.revision // .status.operationState.syncResult.revision // ""' "$work/app.json")"
+          phase="$(jq -r '.status.operationState.phase // ""' "$work/app.json")"
+          opstart="$(jq -r '.status.operationState.startedAt // ""' "$work/app.json")"
+          opmsg="$(jq -r '.status.operationState.message // ""' "$work/app.json" | tr -d '\r\n' | cut -c1-500)"
+        }
+        getapp() { # with an optional refresh
+          _q=""; [ "$1" = "refresh" ] && _q="?refresh=normal"
+          api GET "/api/v1/applications/${app}${_q}"
+          [ "$code" = "200" ] || fail "reading application ${app}: $(apperr "$code")"
+          cp "$work/resp.json" "$work/app.json"
+          parse
+        }
+        why_unhealthy() { # the unhealthy resources and Argo CD's reason
+          jq -r '[.status.resources[]? | select(.health.status != null and .health.status != "Healthy") | "\(.kind)/\(.name) \(.health.status): \(.health.message // "no message")"] | join("; ")' "$work/app.json" 2>/dev/null | cut -c1-400
+        }
+
+        # Live image check: read the live Deployments, StatefulSets and DaemonSets through Argo CD.
+        live_images() {
+          jq -r '.status.resources[]? | select(.kind=="Deployment" or .kind=="StatefulSet" or .kind=="DaemonSet") | [(.group // ""), .version, .kind, (.namespace // ""), .name] | @tsv' "$work/app.json" \
+          | while IFS="$(printf '\t')" read -r g v k ns n; do
+              api GET "/api/v1/applications/${app}/resource?namespace=${ns}&resourceName=${n}&kind=${k}&group=${g}&version=${v}"
+              if [ "$code" != "200" ]; then echo "ERR:${k}/${n} HTTP ${code}"; continue; fi
+              jq -r '.manifest | fromjson | [.spec.template.spec.containers[]?.image] | .[]' "$work/resp.json" 2>/dev/null || echo "ERR:${k}/${n} unreadable"
+            done
+        }
+        verify_image() { # returns 0 when a live container runs exactly $expected; sets image_note
+          imgs="$(live_images)"
+          case "$imgs" in
+            *ERR:*) image_note="could not read the live workload: $(printf '%s' "$imgs" | grep 'ERR:' | head -1)"; return 1 ;;
+          esac
+          if [ -z "$imgs" ]; then image_note="no Deployment, StatefulSet or DaemonSet was found to verify"; return 1; fi
+          if printf '%s\n' "$imgs" | grep -Fxq -- "$expected"; then image_note="Live image verified: running ${expected}"; return 0; fi
+          image_note="expected ${expected} but the app runs: $(printf '%s' "$imgs" | tr '\n' ' ')"; return 1
+        }
+
+        # Roll a failed manual-sync app back to the last earlier deployment in its history.
+        try_rollback() {
+          if [ "$(jq -r '.spec.syncPolicy.automated != null' "$work/app.json")" = "true" ]; then
+            rb_note="Rollback skipped: Argo CD does not allow a rollback while auto-sync is enabled."; return 0
+          fi
+          tried="$rev"
+          rb_id="$(jq -r --arg r "$tried" '[.status.history[]? | select(.revision != $r)] | last | .id // empty' "$work/app.json")"
+          rb_rev="$(jq -r --arg r "$tried" '[.status.history[]? | select(.revision != $r)] | last | .revision // empty' "$work/app.json")"
+          if [ -z "$rb_id" ]; then rb_note="Rollback skipped: there is no earlier deployment in the app history."; return 0; fi
+          prev_start="$opstart"
+          api POST "/api/v1/applications/${app}/rollback" "$(jq -cn --arg n "$app" --argjson id "$rb_id" '{name: $n, id: $id, prune: false}')"
+          if [ "$code" != "200" ]; then rb_note="Rollback to history id ${rb_id} was refused: $(apperr "$code")"; return 0; fi
+          echo "Rollback of ${app} to history id ${rb_id} (revision ${rb_rev}) requested."
+          rb_start="$(date +%s)"
+          while :; do
+            api GET "/api/v1/applications/${app}"
+            if [ "$code" = "200" ]; then
+              cp "$work/resp.json" "$work/app.json"; parse
+              if [ "$opstart" != "$prev_start" ] && [ "$phase" = "Succeeded" ] && [ "$health" = "Healthy" ]; then
+                rolled_back="true"; rollback_rev="$rb_rev"
+                rb_note="Rolled back to revision ${rb_rev} (history id ${rb_id}); the app is Healthy again. The failed change is still in git: revert it."
+                return 0
+              fi
+              if [ "$opstart" != "$prev_start" ] && { [ "$phase" = "Failed" ] || [ "$phase" = "Error" ]; }; then
+                rb_note="Rollback to revision ${rb_rev} started but the operation ${phase}: ${opmsg}"; return 0
+              fi
+            fi
+            if [ $(( $(date +%s) - rb_start )) -ge "$limit" ]; then
+              rb_note="Rollback to revision ${rb_rev} was started, but the app was not Healthy within ${limit} seconds."; return 0
+            fi
+            sleep "$poll"
+          done
+        }
+
+        # Deploy and check one application. Sets final, msg, the status fields and the notes.
+        run_app() {
+          app="$1"; start="$(date +%s)"
+          msg=""; phase_out=""; final=""; image_note=""; rb_note=""; rolled_back="false"; rollback_rev=""; image_ok=""
+          getapp "$refresh_mode"
+          echo "Argo CD ${app}: sync=${sync_status} health=${health}"
+          prev_start="$opstart"
+
+          if [ "$op" = "status" ]; then
+            if [ "$sync_status" = "Synced" ] && [ "$health" = "Healthy" ]; then final="succeeded"; msg="Synced and Healthy."; else final="failed"; msg="Application is not Synced and Healthy."; fi
+          else
+            if [ "$op" = "sync" ]; then
+              body="$(jq -cn --arg rev "$revision" --argjson prune "${INPUT_PRUNE:-false}" --argjson dry "$dry" --argjson force "${INPUT_FORCE:-false}" \
+                '{prune: $prune, dryRun: $dry} + (if $rev != "" then {revision: $rev} else {} end) + (if $force then {strategy: {apply: {force: true}}} else {} end)')"
+              api POST "/api/v1/applications/${app}/sync" "$body"
+              [ "$code" = "200" ] || fail "starting the sync of ${app}: $(apperr "$code")"
+              echo "Sync requested for ${app}${revision:+ at revision ${revision}}."
+              if [ "${INPUT_WAIT:-true}" != "true" ]; then final="requested"; msg="Sync requested, not waited for."; fi
+            fi
+            if [ -z "$final" ]; then
+              want_health="${INPUT_WAIT_FOR_HEALTH:-true}"
+              [ "$dry" = "true" ] && want_health="false"
+              [ "$op" = "wait" ] && want_health="true"
+              stage="operation"; [ "$op" = "wait" ] && stage="health"
+              errors=0; last=""; last_img=""
+              while :; do
+                api GET "/api/v1/applications/${app}"
+                if [ "$code" = "200" ]; then
+                  errors=0
+                  cp "$work/resp.json" "$work/app.json"; parse
+                  line="${stage}: sync=${sync_status} health=${health} phase=${phase:-none}"
+                  if [ "$line" != "$last" ]; then echo "Argo CD ${app} ${line}"; last="$line"; fi
+                  if [ "$stage" = "operation" ] && [ "$opstart" != "$prev_start" ]; then
+                    case "$phase" in
+                      Succeeded) phase_out="$phase"; msg="$opmsg"
+                        if [ "$want_health" = "true" ]; then stage="health"; else final="succeeded"; break; fi ;;
+                      Failed|Error) phase_out="$phase"; msg="${opmsg:-The sync operation $phase.}"; final="failed"; break ;;
+                    esac
+                  fi
+                  if [ "$stage" = "health" ]; then
+                    revok="yes"
+                    if [ "$op" = "wait" ] && [ -n "$revision" ]; then case "$rev" in "$revision"*) ;; *) revok="no" ;; esac; fi
+                    [ "$op" = "wait" ] && phase_out="$phase"
+                    if [ "$revok" = "yes" ] && [ "$sync_status" = "Synced" ] && [ "$health" = "Healthy" ]; then
+                      if [ -n "$expected" ] && [ "$dry" != "true" ]; then
+                        # Version-aware wait: Healthy is not enough, the new image must be the one running.
+                        if verify_image; then image_ok="true"; msg="Synced and Healthy, and the live image is ${expected}."; final="succeeded"; break; fi
+                        image_ok="false"
+                        case "$image_note" in
+                          expected*) if [ "$image_note" != "$last_img" ]; then echo "Argo CD ${app}: Healthy, but still waiting for the new image: ${image_note}"; last_img="$image_note"; fi ;;
+                          *) msg="Argo CD reports ${sync_status} and ${health}, but the live image check failed: ${image_note}"; final="failed"; break ;;
+                        esac
+                      else
+                        msg="Synced and Healthy."; final="succeeded"; break
+                      fi
+                    fi
+                    # Degraded only counts once the live state matches git (Synced); before that it may be left over from the previous release.
+                    if [ "$health" = "Degraded" ] && [ "$revok" = "yes" ] && [ "$sync_status" = "Synced" ]; then
+                      why="$(why_unhealthy)"
+                      msg="The application is Degraded. ${why:-$opmsg}"; final="failed"; break
+                    fi
+                    if [ "$op" = "wait" ] && { [ "$phase" = "Failed" ] || [ "$phase" = "Error" ]; } && [ "$opstart" != "$prev_start" ]; then
+                      msg="${opmsg:-The sync operation $phase.}"; final="failed"; break
+                    fi
+                  fi
+                else
+                  case "$code" in 401|403|404) fail "checking application ${app}: $(apperr "$code")" ;; esac
+                  errors=$((errors + 1)); echo "Status check failed (HTTP ${code}), attempt ${errors} of 5."
+                  [ "$errors" -lt 5 ] || fail "the status check of ${app} failed 5 times in a row (last HTTP ${code})."
+                fi
+                if [ $(( $(date +%s) - start )) -ge "$limit" ]; then
+                  why="$(why_unhealthy)"
+                  final="timeout"; msg="Gave up after ${limit} seconds while waiting (${stage}). Last: sync=${sync_status} health=${health} phase=${phase:-none}. ${why}"
+                  [ "$image_ok" = "false" ] && msg="${msg} The new image never appeared: ${image_note}"
+                  break
+                fi
+                sleep "$poll"
+              done
+              [ -n "$phase_out" ] || phase_out="$phase"
+            fi
+          fi
+
+          # Live image check for paths that did not wait for health (the wait loop above already checked the rest)
+          if [ -n "$expected" ] && [ "$final" = "succeeded" ] && [ "$image_ok" != "true" ]; then
+            if verify_image; then image_ok="true"; else image_ok="false"; final="failed"; msg="Argo CD reports ${sync_status} and ${health}, but the live image check failed: ${image_note}"; fi
+          fi
+
+          # State at the moment of failure, kept for the evidence (a rollback changes the live state afterwards)
+          pre_sync="$sync_status"; pre_health="$health"; pre_rev="$rev"
+          # Rollback (only a sync that failed, never a dry run)
+          if [ "$op" = "sync" ] && [ "$want_rollback" = "true" ] && [ "$dry" != "true" ]; then
+            case "$final" in failed|timeout) try_rollback ;; esac
+          fi
+
+          dur=$(( $(date +%s) - start ))
+          after=""; [ "$rolled_back" = "true" ] && after="sync=${sync_status}, health=${health}"
+          jq -cn --arg app "$app" --arg result "$final" --arg sync "$pre_sync" --arg health "$pre_health" --arg revision "$pre_rev" --arg message "$msg" --arg image "$image_note" --arg rollback "$rb_note" --arg after "$after" --arg dur "$dur" \
+            '{app: $app, result: $result, sync: $sync, health: $health, revision: $revision, message: $message, image: $image, rollback: $rollback, after: $after, seconds: ($dur | tonumber)}' >> "$work/rows.jsonl"
+          echo "Argo CD ${app}: result=${final} sync=${sync_status} health=${health} revision=${rev:-n/a} phase=${phase_out:-none}${rolled_back:+ rolled-back=${rolled_back}}"
+        }
+
+        # 2. Process the applications in order and stop at the first one that does not succeed
+        failed_app=""
+        any_rolled_back="false"; last_rb_note=""; last_rb_rev=""; any_image=""
+        for a in $names; do
+          run_app "$a"
+          [ "$rolled_back" = "true" ] && { any_rolled_back="true"; last_rb_rev="$rollback_rev"; }
+          [ -n "$rb_note" ] && last_rb_note="$rb_note"
+          if [ "$image_ok" = "false" ]; then any_image="false"; elif [ "$image_ok" = "true" ] && [ "$any_image" != "false" ]; then any_image="true"; fi
+          case "$final" in succeeded|requested) ;; *) failed_app="$a"; break ;; esac
+        done
+        if [ -n "$failed_app" ] && [ "$napps" -gt 1 ]; then msg="${failed_app}: ${msg}"; fi
+
+        # 3. Outputs
+        put result "$final"; put final "$final"
+        put sync-status "$sync_status"; put health-status "$health"; put revision "$rev"
+        put operation-phase "${phase_out:-}"; put message "${msg:-}"
+        put results "$(jq -cs . "$work/rows.jsonl")"
+        put image-verified "$any_image"
+        put rolled-back "$any_rolled_back"; put rollback-note "$last_rb_note"
+        if [ "$final" = "succeeded" ]; then put succeeded "true"; else put succeeded "false"; fi
+        put do-register "false"; put do-evidence "false"; put evidence ""
+        lab="mechanism=argocd"
+        [ -n "$user_labels" ] && lab="${lab},${user_labels}"
+        put labels "$lab"
+        if [ "${INPUT_REGISTER_DEPLOYED_ARTIFACT:-false}" = "true" ] && [ "$final" = "succeeded" ]; then put do-register "true"; fi
+
+        # 4. Evidence (real values; also written when the deploy failed)
+        if [ "${INPUT_PUBLISH_EVIDENCE:-false}" = "true" ]; then
+          {
+            printf '## %s\n\n' "${INPUT_EVIDENCE_TITLE:-Argo CD deployment evidence}"
+            if [ -n "${INPUT_EVIDENCE_DETAILS:-}" ]; then printf '%s\n\n' "$INPUT_EVIDENCE_DETAILS"; fi
+            printf '| App | Result | Sync | Health | Revision | Time to finish (s) |\n|---|---|---|---|---|---|\n'
+            jq -r '"| \(.app) | \(.result) | \(.sync) | \(.health) | \(.revision[0:12]) | \(.seconds) |"' "$work/rows.jsonl"
+            printf '\n'
+            jq -r --arg base "$base" '"- Argo CD: [" + .app + "](" + $base + "/applications/" + .app + ")"' "$work/rows.jsonl"
+            jq -r '"- " + .app + ": " + .message + (if .image != "" then "\n- Image check: " + .image else "" end) + (if .rollback != "" then "\n- Rollback: " + .rollback else "" end) + (if .after != "" then "\n- State after the rollback: " + .after + " (the table shows the state when the deploy failed)" else "" end)' "$work/rows.jsonl"
+          } > "$work/evidence.md"
+          put evidence "$(cat "$work/evidence.md")"
+          put do-evidence "true"
+        fi
+        exit 0
+
+      env:
+        INPUT_SERVER_URL: ${{ inputs.server-url }}
+        INPUT_TOKEN: ${{ inputs.token }}
+        INPUT_APP_NAME: ${{ inputs.app-name }}
+        INPUT_APP_NAMES: ${{ inputs.app-names }}
+        INPUT_OPERATION: ${{ inputs.operation }}
+        INPUT_REVISION: ${{ inputs.revision }}
+        INPUT_EXPECTED_IMAGE: ${{ inputs.expected-image }}
+        INPUT_ROLLBACK_ON_FAILURE: ${{ inputs.rollback-on-failure }}
+        INPUT_REGISTER_DEPLOYED_ARTIFACT: ${{ inputs.register-deployed-artifact }}
+        INPUT_ARTIFACT_ID: ${{ inputs.artifact-id }}
+        INPUT_TARGET_ENVIRONMENT: ${{ inputs.target-environment }}
+        INPUT_LABELS: ${{ inputs.labels }}
+        INPUT_PUBLISH_EVIDENCE: ${{ inputs.publish-evidence }}
+        INPUT_EVIDENCE_TITLE: ${{ inputs.evidence-title }}
+        INPUT_EVIDENCE_DETAILS: ${{ inputs.evidence-details }}
+        INPUT_PRUNE: ${{ inputs.prune }}
+        INPUT_FORCE: ${{ inputs.force }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_REFRESH: ${{ inputs.refresh }}
+        INPUT_WAIT: ${{ inputs.wait }}
+        INPUT_WAIT_FOR_HEALTH: ${{ inputs.wait-for-health }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        INPUT_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
+        INPUT_POLL_SECONDS: ${{ inputs.poll-seconds }}
+        INPUT_CA_CERT: ${{ inputs.ca-cert }}
+        INPUT_INSECURE_SKIP_TLS_VERIFY: ${{ inputs.insecure-skip-tls-verify }}
+
+    - id: register
+      name: Register the deployed artifact in Unify
+      if: ${{ steps.run.outputs.do-register == 'true' }}
+      uses: cloudbees-io/register-deployed-artifact@v2
+      with:
+        artifact-id: ${{ inputs.artifact-id }}
+        target-environment: ${{ inputs.target-environment }}
+        labels: ${{ steps.run.outputs.labels }}
+
+    - id: evidence
+      name: Publish the deployment evidence
+      if: ${{ steps.run.outputs.do-evidence == 'true' }}
+      uses: cloudbees-io/publish-evidence-item@v1
+      with:
+        content: ${{ steps.run.outputs.evidence }}
+        format: MARKDOWN
+
+    - id: gate
+      name: Fail the job when the result is not good
+      uses: docker://alpine:3.20
+      run: |
+        if [ "${FAIL_ON_ERROR:-true}" = "true" ]; then
+          case "${RESULT:-}" in
+            succeeded|requested) ;;
+            *) echo "Argo CD action result: ${RESULT:-unknown}. ${MESSAGE:-}" >&2; exit 1 ;;
+          esac
+        fi
+        exit 0
+      env:
+        RESULT: ${{ steps.run.outputs.final }}
+        MESSAGE: ${{ steps.run.outputs.message }}
+        FAIL_ON_ERROR: ${{ inputs.fail-on-error }}

@@ -36,9 +36,10 @@ Reference a folder with `owner/repo/folder@ref`. Pin a tag or commit SHA, not a 
 | `smoke-test` | Calls a URL with retries until it returns the expected status | Yes: pass against a public page with a text check, fail on a 404 | A URL inside a private network, the `timeout-seconds` path |
 | `deploy-record` | Registers a deployed artifact and publishes a deploy evidence page | Partly: the evidence page and the skip of registration | The registration step with a real artifact id |
 | `checkout-with-retry` | Retries a failed checkout with the branch by name (experimental) | Partly: on GitHub, a first attempt on a missing branch failed and the second succeeded | Bitbucket, pull request runs, the real "not our ref" failure |
-| `k8s-login` | Writes a kubeconfig and checks the login | See the repository history for the latest result | Cloud-provider logins |
-
-Planned, not built yet: `argo-rollouts`, `k8s-lock`, `argocd-sync` (an existing action to be moved here).
+| `k8s-login` | Writes a kubeconfig and checks the login | Yes: on an Edge Runner against a local k3s cluster, with a TLS server name | Cloud-provider logins (EKS, GKE, AKS) |
+| `argo-rollouts` | Rolling, blue/green and canary on Argo Rollouts with Helm, one operation at a time | Yes, in simulation mode: promote path, and abort path with revert and summary still running. Real mode: see the repository history | Canary with approval, a real EKS cluster |
+| `k8s-lock` | A deploy lock kept in a Kubernetes ConfigMap | Locally against a fake kubectl: 15 scenarios pass. Real cluster: see the repository history | Two real runs competing at the same time |
+| `argocd-sync` | Argo CD sync, wait, status, with verification, rollback of manual-sync apps, evidence | Locally against a mock Argo CD: 82 checks pass | A live Argo CD from Unify, a private CA or proxy |
 
 ## How these actions are built (and what Unify does not allow)
 - Each action is `kind: action` with `runs: using: composite`. Each step runs a pinned `docker://` image, or another action, with `shell` and `run`.
