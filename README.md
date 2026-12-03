@@ -9,10 +9,14 @@ Reusable CloudBees Unify custom actions. Each folder is one action.
 Reference a folder with `owner/repo/folder@ref`. Pin a tag or commit SHA, not a branch.
 
 ```yaml
-- uses: tdesai2705/unify-custom-actions/terraform-plan-gate@v0.2.0
+- uses: tdesai2705/unify-custom-actions/terraform-plan-gate@v0.3.0
   with:
     working-directory: .
 ```
+
+## Guides
+
+- [docs/terraform-aws-oidc.md](docs/terraform-aws-oidc.md): Terraform on AWS with the two Terraform actions and Unify OIDC (no stored AWS keys): setup, trust policy, the traps found in tests, the workflow shape.
 
 ## Layout
 
@@ -28,8 +32,8 @@ Reference a folder with `owner/repo/folder@ref`. Pin a tag or commit SHA, not a 
 
 | Action | What it does | Tested in Unify | Not tested |
 |---|---|---|---|
-| `terraform-plan-gate` | Terraform init and plan, returns a summary and a fingerprint of the plan | Yes: plan with local providers, outputs read by a later step | Remote state, cloud credentials, a plan with no changes, a failing plan, `init-args`, `plan-args` |
-| `terraform-apply-if-approved` | Plans again and applies only if the plan matches the approved fingerprint | Yes: matching fingerprint applied; a wrong fingerprint failed and applied nothing | Remote state, credentials, a real change between plan and apply |
+| `terraform-plan-gate` | Terraform init and plan, returns a summary, a fingerprint of the plan (a hash of `terraform show`), has-changes and the state serial | Yes (v0.3.0), on an Edge Runner (macOS laptop): AWS provider with an S3 state and native locking, AWS credentials from the Unify identity token. Create from empty, change, no changes, destroy plan, drift detected, a held lock fails with the holder's details. Earlier, on a Kubernetes backend (older version): `var-file`, `plan-args`, `env-vars`. See [docs/terraform-aws-oidc.md](docs/terraform-aws-oidc.md) | Other clouds, `workspace`, `init-args`, several `var-file` lines, Unify-hosted or Linux runners, a proxy or private CA, Terraform Cloud, Kubernetes backend on v0.3.0, secrets in plan output |
+| `terraform-apply-if-approved` | Plans again and applies only if the plan matches the approved fingerprint | Yes (v0.3.0), same setup as above: apply after an approval for create, change and destroy, state serial up by one each time; a rejected approval meant no apply and no state write; a held lock stopped the plan. Earlier versions: a wrong fingerprint failed and applied nothing | A change made between approval and apply on v0.3.0, other clouds, other runner types, a proxy, two real runs at the same moment |
 | `evidence-report` | Builds a Markdown evidence page and publishes it | Yes: table built, native evidence step ran | How the page looks in the UI, the 3,900 character cut |
 | `read-release-manifest` | Reads id, version and deploy flag of one artifact from the manifest | Yes: with a fake manifest | A real release manifest, a missing component or artifact |
 | `deploy-window-check` | Fails or warns outside an allowed UTC window | Yes: inside, outside in warn mode, outside in fail mode (pretended time) | The real clock path, daylight changes |
