@@ -26,7 +26,7 @@ Reference a folder with `owner/repo/folder@ref`. Pin a tag or commit SHA, not a 
 
 | Action | What it does | Status |
 |---|---|---|
-| `terraform-plan-gate` | Terraform init and plan, returns a summary and a fingerprint of the plan | Built, being tested in Unify |
+| `terraform-plan-gate` | Terraform init and plan, returns a summary and a fingerprint of the plan | Run in Unify (basic case), see its README for what is not tested |
 
 Planned: `terraform-apply-if-approved`, `evidence-report`, `k8s-login`, `argo-rollouts`, `read-release-manifest`, `deploy-record`, `deploy-window-check`, `k8s-lock`, `smoke-test`.
 

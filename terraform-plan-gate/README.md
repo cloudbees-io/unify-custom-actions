@@ -39,4 +39,7 @@ The action runs `hashicorp/terraform:1.9.8`. The image tag is fixed inside the a
 ## Limits
 - The fingerprint covers the plan text, not Terraform's saved plan file. Unify has no built-in way to pass a file between jobs, so the apply job plans again.
 - State and credentials are not handled here. Configure a remote backend and cloud login in earlier steps.
-- Status: not yet run in Unify.
+
+## Tested
+- Run in Unify on a cloud runner against a small Terraform example with local providers (2 resources to add): init, plan, the summary line, the fingerprint and `has-changes` were returned and read correctly by a later step.
+- Not tested: remote state backends, cloud credentials, a plan with no changes, a failing plan, and `init-args` / `plan-args`.
