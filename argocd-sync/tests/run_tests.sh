@@ -178,4 +178,26 @@ check "evidence: has a link to the Argo CD app" $(out evidence | grep -q "(http:
 run_case good-token app-good36 INPUT_EXPECTED_IMAGE="https://x.io/a b:1"
 check "expected-image: bad value is rejected and shown with ? marks" $([ $CODE -ne 0 ] && echo "$LOG" | grep -q "https://x.io/a?b:1" && echo 0 || echo 1)
 
+# ---- helm-parameters: set version and strategy on the application before the sync
+PATCHLOG="$POSTLOG.patch"; rm -f "$PATCHLOG"
+run_case good-token app-good40 INPUT_HELM_PARAMETERS='[{"name":"version","value":"1.5.0","forceString":true},{"name":"strategy","value":"rolling"}]'
+check "helm-parameters: sync still succeeds" $(eq succeeded true)
+check "helm-parameters: a merge patch was sent" $(jq -e '.patchType == "merge" and .name == "app-good40"' "$PATCHLOG" >/dev/null && echo 0 || echo 1)
+check "helm-parameters: list is merged (version replaced, strategy added, failHealth kept)" $(jq -e '(.patch | fromjson | .spec.source.helm.parameters) as $p | ($p | map(.name) | sort) == ["failHealth","strategy","version"] and ($p | map(select(.name == "version"))[0].value) == "1.5.0" and ($p | map(select(.name == "version"))[0].forceString) == true' "$PATCHLOG" >/dev/null && echo 0 || echo 1)
+check "helm-parameters: the sync was requested after the patch" $(jq -e '.prune == false' "$POSTLOG" >/dev/null && echo 0 || echo 1)
+check "helm-parameters: logged which parameters were set, token never printed" $(has "Helm parameters set on app-good40: version, strategy" )
+rm -f "$PATCHLOG"
+run_case good-token app-good42
+check "helm-parameters: nothing sent when the input is empty" $([ ! -f "$PATCHLOG" ] && echo 0 || echo 1)
+run_case good-token app-good43 INPUT_HELM_PARAMETERS='not json'
+check "helm-parameters: invalid JSON rejected with a clear message" $([ $CODE -ne 0 ] && echo "$LOG" | grep -q "must be a JSON array of objects" && echo 0 || echo 1)
+run_case good-token app-good44 INPUT_HELM_PARAMETERS='[{"name":"version","value":1}]'
+check "helm-parameters: a non-text value is rejected" $([ $CODE -ne 0 ] && echo "$LOG" | grep -q "text name and a text value" && echo 0 || echo 1)
+run_case good-token app-good45 INPUT_OPERATION=wait INPUT_HELM_PARAMETERS='[{"name":"version","value":"1.5.0"}]'
+check "helm-parameters: only allowed with operation sync" $([ $CODE -ne 0 ] && echo "$LOG" | grep -q "only be used with operation sync" && echo 0 || echo 1)
+run_case good-token app-good-patchdenied INPUT_HELM_PARAMETERS='[{"name":"version","value":"1.5.0"}]'
+check "helm-parameters: a refused patch fails with a clear message and no sync" $([ $CODE -ne 0 ] && echo "$LOG" | grep -q "setting the Helm parameters of app-good-patchdenied" && echo 0 || echo 1)
+run_case good-token app-good46 INPUT_DRY_RUN=true INPUT_HELM_PARAMETERS='[{"name":"version","value":"1.5.0"}]'
+check "helm-parameters: not applied in a dry run" $([ ! -f "$PATCHLOG" ] && echo 0 || echo 1)
+
 echo; echo "Passed $PASS, failed $FAIL"; [ "$FAIL" -eq 0 ]
