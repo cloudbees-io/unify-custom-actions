@@ -52,6 +52,9 @@ inputs:
   kubeconfig:
     description: Path of a kubeconfig, for example the output of the k8s-login action.
     default: ""
+  helm-driver:
+    description: 'Where Helm keeps its release records. Empty uses Helm''s default (Secrets). Set configmap when the deploy identity may not read Secrets.'
+    default: ""
   mode:
     description: 'real runs Helm and kubectl. sim keeps a small simulated cluster, for tests without a cluster.'
     default: real
@@ -111,6 +114,7 @@ runs:
         STEP_SECONDS: ${{ inputs.sim-step-seconds }}
         FAIL_AT: ${{ inputs.sim-fail-at }}
         K8S_SKIP_SETUP: "1"
+        HELM_DRIVER: ${{ inputs.helm-driver }}
       run: |
         set -u
         # Unify needs every declared output to exist after every run of this step, so create them empty first.

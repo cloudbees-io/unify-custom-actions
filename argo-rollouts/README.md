@@ -17,7 +17,7 @@ State is kept in `.state/state.json` in the workspace (same job) and in the `sta
 
 ## Inputs
 
-See `action.yaml`. The main ones: `operation`, `release`, `namespace`, `chart-dir`, `strategy` (`rolling`, `bluegreen`, `canary`), `version`, `canary-steps`, `canary-approval`, `kubeconfig` (from `k8s-login`), `approval-inputs`, `mode` (`real` or `sim`).
+See `action.yaml`. The main ones: `operation`, `release`, `namespace`, `chart-dir`, `strategy` (`rolling`, `bluegreen`, `canary`), `version`, `canary-steps`, `canary-approval`, `kubeconfig` (from `k8s-login` or `vault-k8s-login`), `helm-driver` (set `configmap` when the deploy identity may not read Secrets; Helm then keeps its release records in config maps), `approval-inputs`, `mode` (`real` or `sim`).
 
 ## Example (one job)
 
