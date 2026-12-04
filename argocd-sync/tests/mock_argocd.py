@@ -42,6 +42,8 @@ def app_json(name, st):
         workload_health["message"] = "Deployment \"demo-app\" exceeded its progress deadline"
     res = [{"group": "apps", "version": "v1", "kind": "Deployment", "namespace": "ns", "name": "demo-app", "health": workload_health}]
     spec = {"syncPolicy": {"automated": {"prune": True}}} if name.startswith("app-rbauto") else {"syncPolicy": {}}
+    if name.startswith("app-good4") or name.startswith("app-good-patch"):  # an app that already has two Helm parameters
+        spec["source"] = {"helm": {"parameters": [{"name": "version", "value": "1.0.0"}, {"name": "failHealth", "value": "false"}]}}
     return {"metadata": {"name": name}, "spec": spec,
             "status": {"resources": res, "history": history, "sync": {"status": sync, "revision": rev},
                        "health": {"status": health},
@@ -76,6 +78,17 @@ class H(BaseHTTPRequestHandler):
             manifest = {"spec": {"template": {"spec": {"containers": [{"name": "web", "image": image}]}}}}
             if name.startswith("app-noread"): return self.send(403, {"error": "permission denied", "code": 7})
             return self.send(200, {"manifest": json.dumps(manifest)})
+        self.send(404, {"error": "no route"})
+    def do_PATCH(self):
+        if not self.auth(): return
+        n = int(self.headers.get("Content-Length", 0)); body = self.rfile.read(n).decode()
+        parts = urlparse(self.path).path.strip("/").split("/")
+        if parts[:3] == ["api", "v1", "applications"] and len(parts) == 4:
+            name = parts[3]
+            if "patchdenied" in name: return self.send(403, {"error": "permission denied", "code": 7})
+            open(POSTLOG + ".patch", "w").write(body)
+            st = state.setdefault(name, {"gets": 0, "synced": False})
+            return self.send(200, app_json(name, st))
         self.send(404, {"error": "no route"})
     def do_POST(self):
         if not self.auth(): return

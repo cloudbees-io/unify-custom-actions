@@ -78,6 +78,10 @@ inputs:
     description: "true to ask Argo CD to refresh the app from git before the first check, so a fresh commit is seen right away."
     required: false
     default: 'true'
+  helm-parameters:
+    description: "Optional. A JSON array of Helm parameters to set on the application before the sync (sync operation only, not in a dry run), for example [{\"name\":\"version\",\"value\":\"1.5.0\",\"forceString\":true},{\"name\":\"strategy\",\"value\":\"rolling\"}]. Parameters with the same name are replaced and the others are kept. Needs the update permission on the application, and the project must allow the change."
+    required: false
+    default: ''
   wait:
     description: "true to wait for the result. When false, the sync is requested and the action returns."
     required: false
@@ -204,6 +208,13 @@ runs:
         if [ "${INPUT_REGISTER_DEPLOYED_ARTIFACT:-false}" = "true" ]; then
           [ -n "${INPUT_ARTIFACT_ID:-}" ] || fail "register-deployed-artifact is true but artifact-id is empty."
           [ -n "${INPUT_TARGET_ENVIRONMENT:-}" ] || fail "register-deployed-artifact is true but target-environment is empty."
+        fi
+        helm_params="${INPUT_HELM_PARAMETERS:-}"
+        if [ -n "$helm_params" ]; then
+          [ "$op" = "sync" ] || fail "helm-parameters can only be used with operation sync."
+          printf '%s' "$helm_params" | jq -e 'type == "array" and length > 0 and all(.[]; type == "object" and (.name | type == "string") and (.value | type == "string"))' >/dev/null 2>&1 \
+            || fail "helm-parameters must be a JSON array of objects, each with a text name and a text value."
+          helm_params="$(printf '%s' "$helm_params" | jq -c .)"
         fi
         user_labels="$(printf '%s' "${INPUT_LABELS:-}" | tr -d ' \n\r')"
         if [ -n "$user_labels" ]; then
@@ -341,6 +352,15 @@ runs:
             if [ "$sync_status" = "Synced" ] && [ "$health" = "Healthy" ]; then final="succeeded"; msg="Synced and Healthy."; else final="failed"; msg="Application is not Synced and Healthy."; fi
           else
             if [ "$op" = "sync" ]; then
+              if [ -n "$helm_params" ] && [ "$dry" != "true" ]; then
+                # Set the Helm parameters first: keep the current ones, replace those with the same name. A merge patch replaces the whole list, so send the merged list.
+                merged="$(jq -c --argjson new "$helm_params" '(.spec.source.helm.parameters // []) as $cur | ($cur | map(select(.name as $n | ($new | map(.name) | index($n)) | not))) + $new' "$work/app.json")"
+                patch="$(jq -cn --argjson p "$merged" '{spec: {source: {helm: {parameters: $p}}}}')"
+                pbody="$(jq -cn --arg n "$app" --arg p "$patch" '{name: $n, patchType: "merge", patch: $p}')"
+                api PATCH "/api/v1/applications/${app}" "$pbody"
+                [ "$code" = "200" ] || fail "setting the Helm parameters of ${app}: $(apperr "$code")"
+                echo "Helm parameters set on ${app}: $(printf '%s' "$helm_params" | jq -r 'map(.name) | join(", ")')."
+              fi
               body="$(jq -cn --arg rev "$revision" --argjson prune "${INPUT_PRUNE:-false}" --argjson dry "$dry" --argjson force "${INPUT_FORCE:-false}" \
                 '{prune: $prune, dryRun: $dry} + (if $rev != "" then {revision: $rev} else {} end) + (if $force then {strategy: {apply: {force: true}}} else {} end)')"
               api POST "/api/v1/applications/${app}/sync" "$body"
@@ -492,6 +512,7 @@ runs:
         INPUT_FORCE: ${{ inputs.force }}
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         INPUT_REFRESH: ${{ inputs.refresh }}
+        INPUT_HELM_PARAMETERS: ${{ inputs.helm-parameters }}
         INPUT_WAIT: ${{ inputs.wait }}
         INPUT_WAIT_FOR_HEALTH: ${{ inputs.wait-for-health }}
         INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
