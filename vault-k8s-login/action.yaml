@@ -1,0 +1,161 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Vault Kubernetes login
+description: Signs in to Vault with an AppRole, asks Vault's Kubernetes secrets engine for a short-lived token that works in one namespace, and writes a kubeconfig for later steps. The token is never printed and never returned as an output.
+
+inputs:
+  vault-addr:
+    description: Address of the Vault server, for example https://vault.example.com.
+    required: true
+  role-id:
+    description: Role ID of the AppRole the pipeline signs in with. Not secret on its own, so a property is fine.
+    required: true
+  secret-id:
+    description: Secret ID of that AppRole. Pass it from secrets, never as plain text.
+    required: true
+  k8s-mount:
+    description: Path where the Kubernetes secrets engine is mounted in Vault.
+    default: adp-k8s
+  k8s-role:
+    description: Name of the Vault Kubernetes role to use, for example adp-dit.
+    required: true
+  namespace:
+    description: The Kubernetes namespace the token is for. Vault refuses a namespace the role does not allow.
+    required: true
+  ttl:
+    description: Optional. Lifetime to ask for, for example 10m. Empty uses the role default.
+    default: ""
+  server:
+    description: Kubernetes API server URL, for example https://35.0.0.1.
+    required: true
+  ca-cert:
+    description: The cluster CA certificate, base64 encoded (the certificate-authority-data value).
+    required: true
+  tls-server-name:
+    description: Optional. The name to check in the API server certificate when you reach it by an address that is not on the certificate.
+    default: ""
+  vault-ca-cert:
+    description: Optional. A PEM certificate to trust when Vault is behind a proxy or uses a private CA.
+    default: ""
+  vault-namespace:
+    description: Optional. The Vault Enterprise namespace. Leave empty for open source Vault.
+    default: ""
+  kubeconfig-path:
+    description: Where to write the kubeconfig, relative to the workspace.
+    default: .kube/config
+  verify:
+    description: 'Set to false to skip the access check.'
+    default: "true"
+
+outputs:
+  kubeconfig:
+    description: Absolute path of the kubeconfig file. Set KUBECONFIG to this path in later steps.
+    value: ${{ steps.login.outputs.kubeconfig }}
+  lease-seconds:
+    description: How long Vault says the token lives, in seconds.
+    value: ${{ steps.login.outputs.lease-seconds }}
+
+runs:
+  using: composite
+  steps:
+    - name: Get a namespace token from Vault and write the kubeconfig
+      id: login
+      # The image tag is fixed here. Unify does not allow inputs inside the uses: value.
+      uses: docker://alpine/k8s:1.35.9
+      shell: sh
+      env:
+        VAULT_ADDR: ${{ inputs.vault-addr }}
+        ROLE_ID: ${{ inputs.role-id }}
+        SECRET_ID: ${{ inputs.secret-id }}
+        K8S_MOUNT: ${{ inputs.k8s-mount }}
+        K8S_ROLE: ${{ inputs.k8s-role }}
+        NAMESPACE: ${{ inputs.namespace }}
+        TTL: ${{ inputs.ttl }}
+        SERVER: ${{ inputs.server }}
+        CA_DATA: ${{ inputs.ca-cert }}
+        TLS_NAME: ${{ inputs.tls-server-name }}
+        VAULT_CA: ${{ inputs.vault-ca-cert }}
+        VAULT_NAMESPACE: ${{ inputs.vault-namespace }}
+        KUBECONFIG_PATH: ${{ inputs.kubeconfig-path }}
+        VERIFY: ${{ inputs.verify }}
+      run: |
+        set -u
+        for NAME in kubeconfig lease-seconds; do : > "$CLOUDBEES_OUTPUTS/$NAME"; done
+        umask 077
+        TMP=$(mktemp -d) || { echo "Could not create a temporary directory"; exit 1; }
+        CURL="curl -sS --max-time 30"
+        if [ -n "$VAULT_CA" ]; then
+          printf '%s\n' "$VAULT_CA" > "$TMP/vault-ca.pem"
+          CURL="$CURL --cacert $TMP/vault-ca.pem"
+        fi
+        # An empty value after the colon makes curl leave the header out.
+        NSH="X-Vault-Namespace:${VAULT_NAMESPACE}"
+
+        # 1. Sign in with the AppRole. The secret goes in through standard input, not the command line.
+        RC=0
+        LOGIN=$(jq -n --arg r "$ROLE_ID" --arg s "$SECRET_ID" '{role_id:$r,secret_id:$s}' \
+          | $CURL -X POST -H "$NSH" -d @- "$VAULT_ADDR/v1/auth/approle/login") || RC=$?
+        if [ "$RC" -ne 0 ]; then echo "Could not reach Vault at $VAULT_ADDR (curl exit code $RC)."; exit 1; fi
+        CLIENT_TOKEN=$(printf '%s' "$LOGIN" | jq -r '.auth.client_token // empty' 2>/dev/null)
+        if [ -z "$CLIENT_TOKEN" ]; then
+          echo "Vault sign-in failed: $(printf '%s' "$LOGIN" | jq -r '(.errors // ["no detail from Vault"]) | join("; ")' 2>/dev/null)"
+          exit 1
+        fi
+        printf 'X-Vault-Token: %s' "$CLIENT_TOKEN" > "$TMP/vault-header"
+        echo "Signed in to Vault."
+
+        # 2. Ask for a token for one namespace.
+        BODY=$(jq -n --arg ns "$NAMESPACE" --arg ttl "$TTL" '{kubernetes_namespace:$ns} + (if $ttl == "" then {} else {ttl:$ttl} end)')
+        RC=0
+        RESP=$(printf '%s' "$BODY" | $CURL -X POST -H "@$TMP/vault-header" -H "$NSH" -d @- "$VAULT_ADDR/v1/$K8S_MOUNT/creds/$K8S_ROLE") || RC=$?
+        # Give the sign-in token back right away; it is not needed any more.
+        $CURL -X POST -H "@$TMP/vault-header" -H "$NSH" "$VAULT_ADDR/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+        if [ "$RC" -ne 0 ]; then echo "Could not ask Vault for the namespace token (curl exit code $RC)."; exit 1; fi
+        TOKEN=$(printf '%s' "$RESP" | jq -r '.data.service_account_token // empty' 2>/dev/null)
+        if [ -z "$TOKEN" ]; then
+          echo "Vault did not return a token: $(printf '%s' "$RESP" | jq -r '(.errors // ["no detail from Vault"]) | join("; ")' 2>/dev/null)"
+          exit 1
+        fi
+        LEASE=$(printf '%s' "$RESP" | jq -r '.lease_duration // 0')
+        echo "Vault issued a token for namespace $NAMESPACE, valid for ${LEASE} seconds."
+
+        # 3. Write the kubeconfig. The token goes in through a here-document, so it never appears in a command line.
+        BASE="${CLOUDBEES_WORKSPACE:-$(pwd)}"
+        FILE="$BASE/$KUBECONFIG_PATH"
+        mkdir -p "$(dirname "$FILE")"
+        TLS_LINE=""
+        if [ -n "$TLS_NAME" ]; then TLS_LINE="tls-server-name: $TLS_NAME"; fi
+        cat > "$FILE" <<EOK
+        apiVersion: v1
+        kind: Config
+        clusters:
+          - name: target
+            cluster:
+              server: $SERVER
+              certificate-authority-data: $CA_DATA
+              $TLS_LINE
+        users:
+          - name: deployer
+            user:
+              token: $TOKEN
+        contexts:
+          - name: target
+            context:
+              cluster: target
+              user: deployer
+              namespace: $NAMESPACE
+        current-context: target
+        EOK
+        chmod 600 "$FILE"
+        printf '%s' "$FILE" > "$CLOUDBEES_OUTPUTS/kubeconfig"
+        printf '%s' "$LEASE" > "$CLOUDBEES_OUTPUTS/lease-seconds"
+        echo "Kubeconfig written to $FILE (namespace $NAMESPACE)."
+
+        if [ "$VERIFY" = "true" ]; then
+          RESULT=$(kubectl --kubeconfig "$FILE" auth can-i list pods -n "$NAMESPACE" 2>&1 || true)
+          echo "Can this token list pods in $NAMESPACE? $RESULT"
+          if [ "$RESULT" != "yes" ]; then
+            echo "The access check did not return yes. Check the server address, the CA, and that the Vault role allows this namespace."
+            exit 1
+          fi
+        fi
