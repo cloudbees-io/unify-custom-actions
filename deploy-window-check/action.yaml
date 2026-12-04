@@ -1,32 +1,50 @@
 apiVersion: automation.cloudbees.io/v1alpha1
 kind: action
 name: Deploy window check
-description: Fails (or warns) when the current time, in UTC, is outside the allowed deploy window. Unify has no built-in deploy window, so this step enforces one.
+description: Fails (or warns) when the current time, in a time zone you choose, is outside the allowed deploy window or on a blackout date. Unify has no built-in deploy window, so this step enforces one.
 
 inputs:
   allowed-days:
-    description: 'Allowed weekdays as numbers, comma separated, 1 is Monday and 7 is Sunday, for example 1,2,3,4.'
+    description: 'Weekdays on which a window may open, as numbers, comma separated, 1 is Monday and 7 is Sunday, for example 4,5,6. For an overnight window, the hours after midnight belong to the day the window opened.'
     default: "1,2,3,4,5,6,7"
   start-hour:
-    description: First allowed hour in UTC (0 to 23).
+    description: First allowed hour in the chosen time zone (0 to 23).
     default: "0"
   end-hour:
-    description: Last allowed hour in UTC (0 to 23), inclusive.
+    description: 'Last allowed hour in the chosen time zone (0 to 23), inclusive. If it is smaller than start-hour the window runs overnight, for example start 18 and end 6.'
     default: "23"
+  timezone:
+    description: 'Time zone as a rule string, for example UTC, EST5EDT,M3.2.0,M11.1.0 (US Eastern) or IST-5:30. A name such as America/New_York works only if the image has time zone data, otherwise the step fails instead of using UTC.'
+    default: "UTC"
+  blackout-dates:
+    description: 'Dates with no deploys, separated by commas, spaces or new lines. Each is YYYY-MM-DD or a range YYYY-MM-DD..YYYY-MM-DD.'
+    default: ""
   mode:
     description: 'fail stops the run outside the window, warn only prints a warning.'
     default: fail
+  override-epoch:
+    description: For tests only. Pretend the current time is this UNIX time in seconds.
+    default: ""
   override-weekday:
-    description: For tests only. Pretend today is this weekday (1 to 7).
+    description: For tests only. Pretend today is this weekday (1 to 7) in the chosen time zone.
     default: ""
   override-hour:
-    description: For tests only. Pretend the current UTC hour is this value (0 to 23).
+    description: For tests only. Pretend the current hour is this value (0 to 23) in the chosen time zone.
     default: ""
 
 outputs:
   allowed:
     description: '"true" when the time is inside the window, otherwise "false".'
     value: ${{ steps.check.outputs.allowed }}
+  reason:
+    description: Why the time is outside the window (empty when allowed).
+    value: ${{ steps.check.outputs.reason }}
+  local-time:
+    description: The current time in the chosen time zone, for example 2026-12-04 02:06 EST.
+    value: ${{ steps.check.outputs.local-time }}
+  window-day:
+    description: The date on which the current window opened (differs from today after midnight in an overnight window).
+    value: ${{ steps.check.outputs.window-day }}
 
 runs:
   using: composite
@@ -39,35 +57,102 @@ runs:
         ALLOWED_DAYS: ${{ inputs.allowed-days }}
         START_HOUR: ${{ inputs.start-hour }}
         END_HOUR: ${{ inputs.end-hour }}
+        TIMEZONE: ${{ inputs.timezone }}
+        BLACKOUT_DATES: ${{ inputs.blackout-dates }}
         MODE: ${{ inputs.mode }}
+        OVERRIDE_EPOCH: ${{ inputs.override-epoch }}
         OVERRIDE_DAY: ${{ inputs.override-weekday }}
         OVERRIDE_HOUR: ${{ inputs.override-hour }}
       run: |
         set -u
-        DAY=$(date -u +%u)
-        HOUR=$(date -u +%H)
+        # Every declared output exists even when a check below stops the step.
+        for NAME in allowed reason local-time window-day; do : > "$CLOUDBEES_OUTPUTS/$NAME"; done
+        fail() { echo "Configuration error: $1"; exit 1; }
+
+        # Numbers must be numbers.
+        case "$START_HOUR" in ''|*[!0-9]*) fail "start-hour must be a number from 0 to 23, got '$START_HOUR'" ;; esac
+        case "$END_HOUR" in ''|*[!0-9]*) fail "end-hour must be a number from 0 to 23, got '$END_HOUR'" ;; esac
+        START_HOUR=$((10#$START_HOUR)); END_HOUR=$((10#$END_HOUR))
+        [ "$START_HOUR" -le 23 ] && [ "$END_HOUR" -le 23 ] || fail "start-hour and end-hour must be between 0 and 23"
+        for D in $(printf '%s' "$ALLOWED_DAYS" | tr ',' ' '); do
+          case "$D" in [1-7]) ;; *) fail "allowed-days has '$D', each day must be 1 to 7" ;; esac
+        done
+
+        # A zone name like America/New_York needs data files that plain alpine does not have. Stop instead of using UTC.
+        case "$TIMEZONE" in
+          */*) [ -f "/usr/share/zoneinfo/$TIMEZONE" ] || fail "time zone '$TIMEZONE' is not available in this image. Use a rule string, for example EST5EDT,M3.2.0,M11.1.0 for US Eastern" ;;
+        esac
+        export TZ="$TIMEZONE"
+
+        NOW=${OVERRIDE_EPOCH:-}
+        [ -n "$NOW" ] || NOW=$(date -u +%s)
+        DAY=$(date -d "@$NOW" +%u)
+        HOUR=$(date -d "@$NOW" +%H)
+        TODAY=$(date -d "@$NOW" +%Y-%m-%d)
+        LOCAL=$(date -d "@$NOW" "+%Y-%m-%d %H:%M %Z")
         [ -z "$OVERRIDE_DAY" ] || DAY="$OVERRIDE_DAY"
         [ -z "$OVERRIDE_HOUR" ] || HOUR="$OVERRIDE_HOUR"
-        # Remove a leading zero so the shell reads the hour as a decimal number.
         HOUR=$((10#$HOUR))
+
+        # Window logic. After midnight, an overnight window still belongs to the day it opened.
+        OVERNIGHT=false
+        [ "$START_HOUR" -gt "$END_HOUR" ] && OVERNIGHT=true
+        IN_HOURS=false
+        WDAY=$DAY
+        WDATE=$TODAY
+        if [ "$OVERNIGHT" = "true" ]; then
+          if [ "$HOUR" -ge "$START_HOUR" ]; then
+            IN_HOURS=true
+          elif [ "$HOUR" -le "$END_HOUR" ]; then
+            IN_HOURS=true
+            WDAY=$(( (DAY + 5) % 7 + 1 ))
+            # Around noon of the previous day, so a daylight saving change cannot move the date.
+            WDATE=$(date -d "@$(( NOW - (HOUR + 12) * 3600 ))" +%Y-%m-%d)
+          fi
+        else
+          if [ "$HOUR" -ge "$START_HOUR" ] && [ "$HOUR" -le "$END_HOUR" ]; then IN_HOURS=true; fi
+        fi
 
         DAY_OK=false
         for D in $(printf '%s' "$ALLOWED_DAYS" | tr ',' ' '); do
-          [ "$D" = "$DAY" ] && DAY_OK=true
+          [ "$D" = "$WDAY" ] && DAY_OK=true
         done
-        HOUR_OK=false
-        if [ "$HOUR" -ge "$START_HOUR" ] && [ "$HOUR" -le "$END_HOUR" ]; then HOUR_OK=true; fi
 
-        echo "Now (UTC): weekday $DAY, hour $HOUR. Allowed days: $ALLOWED_DAYS. Allowed hours: $START_HOUR to $END_HOUR."
-        if [ "$DAY_OK" = "true" ] && [ "$HOUR_OK" = "true" ]; then
+        # Blackout dates: YYYY-MM-DD or YYYY-MM-DD..YYYY-MM-DD. Today and the day the window opened both count.
+        num() { printf '%s' "$1" | tr -d '-'; }
+        valid_date() { case "$1" in [0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]) return 0 ;; *) return 1 ;; esac; }
+        BLACK=""
+        for TOKEN in $(printf '%s' "$BLACKOUT_DATES" | tr ',\n' '  '); do
+          case "$TOKEN" in
+            *..*) FROM=${TOKEN%%..*}; TO=${TOKEN##*..} ;;
+            *) FROM=$TOKEN; TO=$TOKEN ;;
+          esac
+          valid_date "$FROM" && valid_date "$TO" || fail "blackout-dates has '$TOKEN', use YYYY-MM-DD or YYYY-MM-DD..YYYY-MM-DD"
+          [ "$(num "$FROM")" -le "$(num "$TO")" ] || fail "blackout-dates range '$TOKEN' ends before it starts"
+          for CHECK in "$TODAY" "$WDATE"; do
+            if [ "$(num "$CHECK")" -ge "$(num "$FROM")" ] && [ "$(num "$CHECK")" -le "$(num "$TO")" ]; then BLACK="$TOKEN"; fi
+          done
+        done
+
+        REASON=""
+        if [ -n "$BLACK" ]; then REASON="blackout date $BLACK"
+        elif [ "$IN_HOURS" != "true" ]; then REASON="hour $HOUR is outside $START_HOUR to $END_HOUR ($TIMEZONE)"
+        elif [ "$DAY_OK" != "true" ]; then REASON="weekday $WDAY is not in allowed-days $ALLOWED_DAYS"
+        fi
+
+        printf '%s' "$LOCAL" > "$CLOUDBEES_OUTPUTS/local-time"
+        printf '%s' "$WDATE" > "$CLOUDBEES_OUTPUTS/window-day"
+        echo "Now: $LOCAL (weekday $DAY, hour $HOUR). Window: days $ALLOWED_DAYS, hours $START_HOUR to $END_HOUR$( [ "$OVERNIGHT" = "true" ] && echo ' (overnight)'), zone $TIMEZONE."
+        if [ -z "$REASON" ]; then
           printf '%s' true > "$CLOUDBEES_OUTPUTS/allowed"
-          echo "Inside the deploy window."
+          echo "Inside the deploy window (window day $WDATE)."
         else
           printf '%s' false > "$CLOUDBEES_OUTPUTS/allowed"
+          printf '%s' "$REASON" > "$CLOUDBEES_OUTPUTS/reason"
           if [ "$MODE" = "warn" ]; then
-            echo "WARNING: outside the deploy window."
+            echo "WARNING: outside the deploy window: $REASON"
           else
-            echo "Outside the deploy window. Stopping."
+            echo "Outside the deploy window: $REASON. Stopping."
             exit 1
           fi
         fi
