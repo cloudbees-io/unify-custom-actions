@@ -1,0 +1,146 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: Vault AWS login
+description: Signs in to Vault with an AppRole, asks Vault's AWS secrets engine for short-lived credentials (an assumed role) and writes them to the AWS credentials file of the runner, where the AWS CLI, Terraform and the AWS SDKs read them. Run it again with operation logout to remove the files. The credentials are never printed and never returned as an output.
+
+inputs:
+  operation:
+    description: 'login gets credentials and writes the files. logout removes them. Run logout in a step with if: always().'
+    default: login
+  vault-addr:
+    description: Address of the Vault server. Required for login.
+    default: ""
+  role-id:
+    description: Role ID of the AppRole the pipeline signs in with. Required for login.
+    default: ""
+  secret-id:
+    description: Secret ID of that AppRole. Required for login. Pass it from secrets, never as plain text.
+    default: ""
+  aws-mount:
+    description: Path where the AWS secrets engine is mounted in Vault.
+    default: adp-aws
+  aws-role:
+    description: Name of the Vault AWS role to use, for example adp-terraform. Required for login.
+    default: ""
+  ttl:
+    description: Optional. Lifetime to ask for, for example 15m. Empty uses the role default.
+    default: ""
+  region:
+    description: AWS region written to the config file.
+    default: us-east-1
+  vault-ca-cert:
+    description: Optional. A PEM certificate to trust when Vault is behind a proxy or uses a private CA.
+    default: ""
+  vault-namespace:
+    description: Optional. The Vault Enterprise namespace. Leave empty for open source Vault.
+    default: ""
+  verify:
+    description: 'Set to false to skip the identity check (aws sts get-caller-identity).'
+    default: "true"
+
+outputs:
+  lease-seconds:
+    description: How long Vault says the credentials live, in seconds.
+    value: ${{ steps.aws.outputs.lease-seconds }}
+
+runs:
+  using: composite
+  steps:
+    - name: Get AWS credentials from Vault, or remove them
+      id: aws
+      # The image tag is fixed here. Unify does not allow inputs inside the uses: value.
+      uses: docker://alpine/k8s:1.35.9
+      shell: sh
+      env:
+        OPERATION: ${{ inputs.operation }}
+        VAULT_ADDR: ${{ inputs.vault-addr }}
+        ROLE_ID: ${{ inputs.role-id }}
+        SECRET_ID: ${{ inputs.secret-id }}
+        AWS_MOUNT: ${{ inputs.aws-mount }}
+        AWS_ROLE: ${{ inputs.aws-role }}
+        TTL: ${{ inputs.ttl }}
+        REGION: ${{ inputs.region }}
+        VAULT_CA: ${{ inputs.vault-ca-cert }}
+        VAULT_NAMESPACE: ${{ inputs.vault-namespace }}
+        VERIFY: ${{ inputs.verify }}
+      run: |
+        set -u
+        : > "$CLOUDBEES_OUTPUTS/lease-seconds"
+        AWSDIR="${HOME}/.aws"
+
+        if [ "$OPERATION" = "logout" ]; then
+          rm -f "$AWSDIR/credentials" "$AWSDIR/config"
+          echo "Removed the AWS credentials and config files from $AWSDIR."
+          exit 0
+        fi
+        if [ "$OPERATION" != "login" ]; then echo "operation must be login or logout, not '$OPERATION'."; exit 1; fi
+        for NAME in VAULT_ADDR ROLE_ID SECRET_ID AWS_ROLE; do
+          eval "VALUE=\${$NAME}"
+          if [ -z "$VALUE" ]; then echo "Input for $NAME is empty. A login needs vault-addr, role-id, secret-id and aws-role."; exit 1; fi
+        done
+
+        umask 077
+        TMP=$(mktemp -d) || { echo "Could not create a temporary directory"; exit 1; }
+        CURL="curl -sS --max-time 30"
+        if [ -n "$VAULT_CA" ]; then
+          printf '%s\n' "$VAULT_CA" > "$TMP/vault-ca.pem"
+          CURL="$CURL --cacert $TMP/vault-ca.pem"
+        fi
+        # An empty value after the colon makes curl leave the header out.
+        NSH="X-Vault-Namespace:${VAULT_NAMESPACE}"
+
+        # 1. Sign in with the AppRole. The secret goes in through standard input, not the command line.
+        RC=0
+        LOGIN=$(jq -n --arg r "$ROLE_ID" --arg s "$SECRET_ID" '{role_id:$r,secret_id:$s}' \
+          | $CURL -X POST -H "$NSH" -d @- "$VAULT_ADDR/v1/auth/approle/login") || RC=$?
+        if [ "$RC" -ne 0 ]; then echo "Could not reach Vault at $VAULT_ADDR (curl exit code $RC)."; exit 1; fi
+        CLIENT_TOKEN=$(printf '%s' "$LOGIN" | jq -r '.auth.client_token // empty' 2>/dev/null)
+        if [ -z "$CLIENT_TOKEN" ]; then
+          echo "Vault sign-in failed: $(printf '%s' "$LOGIN" | jq -r '(.errors // ["no detail from Vault"]) | join("; ")' 2>/dev/null)"
+          exit 1
+        fi
+        printf 'X-Vault-Token: %s' "$CLIENT_TOKEN" > "$TMP/vault-header"
+        echo "Signed in to Vault."
+
+        # 2. Ask the AWS engine for short-lived credentials (an assumed role).
+        BODY=$(jq -n --arg ttl "$TTL" 'if $ttl == "" then {} else {ttl:$ttl} end')
+        RC=0
+        RESP=$(printf '%s' "$BODY" | $CURL -X POST -H "@$TMP/vault-header" -H "$NSH" -d @- "$VAULT_ADDR/v1/$AWS_MOUNT/sts/$AWS_ROLE") || RC=$?
+        # Give the sign-in token back right away; it is not needed any more.
+        $CURL -X POST -H "@$TMP/vault-header" -H "$NSH" "$VAULT_ADDR/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+        if [ "$RC" -ne 0 ]; then echo "Could not ask Vault for AWS credentials (curl exit code $RC)."; exit 1; fi
+        AK=$(printf '%s' "$RESP" | jq -r '.data.access_key // empty' 2>/dev/null)
+        SK=$(printf '%s' "$RESP" | jq -r '.data.secret_key // empty' 2>/dev/null)
+        ST=$(printf '%s' "$RESP" | jq -r '.data.security_token // empty' 2>/dev/null)
+        if [ -z "$AK" ] || [ -z "$SK" ]; then
+          echo "Vault did not return AWS credentials: $(printf '%s' "$RESP" | jq -r '(.errors // ["no detail from Vault"]) | join("; ")' 2>/dev/null)"
+          exit 1
+        fi
+        LEASE=$(printf '%s' "$RESP" | jq -r '.lease_duration // 0')
+        echo "Vault issued AWS credentials, valid for ${LEASE} seconds."
+
+        # 3. Write the files the AWS tools read. Here-documents keep the secrets out of command lines.
+        mkdir -p "$AWSDIR"
+        cat > "$AWSDIR/credentials" <<EOC
+        [default]
+        aws_access_key_id = $AK
+        aws_secret_access_key = $SK
+        aws_session_token = $ST
+        EOC
+        cat > "$AWSDIR/config" <<EOC
+        [default]
+        region = $REGION
+        output = json
+        EOC
+        chmod 600 "$AWSDIR/credentials" "$AWSDIR/config"
+        printf '%s' "$LEASE" > "$CLOUDBEES_OUTPUTS/lease-seconds"
+        echo "AWS credentials written to $AWSDIR."
+
+        if [ "$VERIFY" = "true" ]; then
+          IDENT=$(aws sts get-caller-identity --query Arn --output text 2>&1 || true)
+          echo "AWS says these credentials belong to: $IDENT"
+          case "$IDENT" in
+            *assumed-role*) ;;
+            *) echo "The identity check did not return an assumed role."; exit 1;;
+          esac
+        fi
