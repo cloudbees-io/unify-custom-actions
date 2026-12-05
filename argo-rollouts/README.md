@@ -17,7 +17,7 @@ State is kept in `.state/state.json` in the workspace (same job) and in the `sta
 
 ## Inputs
 
-See `action.yaml`. The main ones: `operation`, `release`, `namespace`, `chart-dir`, `strategy` (`rolling`, `bluegreen`, `canary`), `version`, `canary-steps`, `canary-approval`, `kubeconfig` (from `k8s-login` or `vault-k8s-login`), `helm-driver` (set `configmap` when the deploy identity may not read Secrets; Helm then keeps its release records in config maps), `approval-inputs`, `mode` (`real` or `sim`).
+See `action.yaml`. The main ones: `operation`, `release`, `namespace`, `chart-dir`, `strategy` (`rolling`, `bluegreen`, `canary`), `version`, `canary-steps`, `canary-approval`, `kubeconfig` (from `k8s-login` or `vault-k8s-login`), `helm-driver` (set `configmap` when the deploy identity may not read Secrets; Helm then keeps its release records in config maps), `approval-inputs`, `deploy-tool` (`helm` by default, or `external`), `mode` (`real` or `sim`).
 
 ## Example (one job)
 
@@ -55,3 +55,7 @@ The script is embedded in `action.yaml`, so it is pinned to the action version (
 
 ## Tested
 See the status table in the repository README.
+
+## When another tool deploys (`deploy-tool: external`)
+
+Set `deploy-tool: external` when Argo CD (or another tool) installs the chart instead of Helm. Then `plan` reads the live version and the pod hash from the Rollout itself (the version comes from the `VERSION` environment variable of the first container, or a `version` label), not from Helm's release record. `start` is refused (the other tool changes the version), `watch` and `decide` work as before, and `revert` and `summary` never run Helm. After an abort the tool that deployed must restore the previous version, because the Rollout is only told to abort. A live Rollout that is not Healthy still blocks a new release. Tested with a fake kubectl and helm (28 checks, `tests/run_external_tests.sh`); not yet proven on a real cluster.
