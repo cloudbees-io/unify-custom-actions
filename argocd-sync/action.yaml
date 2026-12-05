@@ -312,8 +312,16 @@ runs:
             rb_note="Rollback skipped: Argo CD does not allow a rollback while auto-sync is enabled."; return 0
           fi
           tried="$rev"
-          rb_id="$(jq -r --arg r "$tried" '[.status.history[]? | select(.revision != $r)] | last | .id // empty' "$work/app.json")"
-          rb_rev="$(jq -r --arg r "$tried" '[.status.history[]? | select(.revision != $r)] | last | .revision // empty' "$work/app.json")"
+          # First choice: this sync added the newest history entry, so go back to the entry before it. This also works when every entry points at the
+          # same git revision, which is what happens when a release sets Helm parameters (version, strategy) and does not commit to git.
+          rb_pair="$(jq -r --arg os "${opstart:-}" '([.status.history[]?] | sort_by(.id)) as $h | if $os != "" and ($h | length) >= 2 and (($h[-1].deployStartedAt // $h[-1].deployedAt // "") >= $os) then "\($h[-2].id)|\($h[-2].revision)" else empty end' "$work/app.json")"
+          if [ -n "$rb_pair" ]; then
+            rb_id="${rb_pair%%|*}"; rb_rev="${rb_pair#*|}"
+          else
+            # Otherwise: the last entry with a different git revision than the one that failed.
+            rb_id="$(jq -r --arg r "$tried" '[.status.history[]? | select(.revision != $r)] | last | .id // empty' "$work/app.json")"
+            rb_rev="$(jq -r --arg r "$tried" '[.status.history[]? | select(.revision != $r)] | last | .revision // empty' "$work/app.json")"
+          fi
           if [ -z "$rb_id" ]; then rb_note="Rollback skipped: there is no earlier deployment in the app history."; return 0; fi
           prev_start="$opstart"
           api POST "/api/v1/applications/${app}/rollback" "$(jq -cn --arg n "$app" --argjson id "$rb_id" '{name: $n, id: $id, prune: false}')"

@@ -37,6 +37,9 @@ def app_json(name, st):
             history = [{"id": 1, "revision": "old0000"}, {"id": 2, "revision": "abc1234def"}]
         if st.get("rolled"):  # after a rollback: old revision live, git is ahead, app is Healthy
             sync, health, rev, phase, started = "OutOfSync", "Healthy", "old0000", "Succeeded", "2026-01-03T00:00:00Z"
+    if name.startswith("app-rbsame") and st.get("synced"):  # a release that sets Helm parameters: every history entry has the same git revision
+        history = [{"id": 1, "revision": "abc1234def", "deployStartedAt": "2026-01-01T00:00:00Z"},
+                   {"id": 2, "revision": "abc1234def", "deployStartedAt": "2026-01-02T00:00:01Z"}]
     workload_health = {"status": health}
     if health == "Degraded":
         workload_health["message"] = "Deployment \"demo-app\" exceeded its progress deadline"

@@ -122,6 +122,9 @@ check "evidence after rollback: table shows the state when it failed (Degraded)"
 check "evidence after rollback: says what the state is after the rollback" $(out evidence | grep -q "State after the rollback: sync=OutOfSync, health=Healthy" && echo 0 || echo 1)
 run_case good-token app-rb2
 check "rollback: off by default" $(eq rolled-back false)
+run_case good-token app-rbsame1 INPUT_ROLLBACK_ON_FAILURE=true
+check "rollback with the same git revision in every history entry: rolled-back true" $(eq rolled-back true)
+check "rollback with the same git revision: went back to history id 1, the entry before the failed one" $(jq -e '.id == 1' "$POSTLOG.rollback" >/dev/null && echo 0 || echo 1)
 run_case good-token app-rbauto1 INPUT_ROLLBACK_ON_FAILURE=true
 check "rollback: skipped when auto-sync is on" $(out rollback-note | grep -q "auto-sync" && echo 0 || echo 1)
 check "rollback: skipped => rolled-back false" $(eq rolled-back false)
