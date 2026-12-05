@@ -26,6 +26,9 @@ NS = env("NAMESPACE", "default")
 RELEASE = env("RELEASE", "demo")
 CHART = env("CHART_DIR", ".cloudbees/charts/progressive-app")
 POLL = float(env("POLL_SECONDS", "3"))
+# DEPLOY_TOOL=external: another tool (for example Argo CD) installs the chart. This script then only plans from the live
+# Rollout, watches it, applies the Promote or Abort decision and summarizes. It never runs helm in that mode.
+EXTERNAL = env("DEPLOY_TOOL").lower() == "external"
 
 
 # ---------------------------------------------------------------- helpers
@@ -90,6 +93,16 @@ def rollout():
 def helm_history():
     rc, o, _ = sh(["helm", "history", RELEASE, "-n", NS, "-o", "json"])
     return json.loads(o) if rc == 0 and o.strip() else []
+
+
+def live_version(r):
+    """The version a Rollout runs, read from its pod template (env VERSION, else a version label); ? if not found."""
+    tpl = r.get("spec", {}).get("template", {})
+    for c in tpl.get("spec", {}).get("containers", []):
+        for e in c.get("env", []) or []:
+            if e.get("name") == "VERSION" and e.get("value"):
+                return e["value"]
+    return tpl.get("metadata", {}).get("labels", {}).get("version", "?")
 
 
 def helm_supports_server_side():
@@ -188,29 +201,37 @@ def cmd_plan():
              "traffic": 0, "log": [], "mode": MODE, "release": RELEASE, "prev_revision": None, "prev_hash": None,
              "cur_strategy": None}
     if MODE == "real":
-        deployed = [h for h in helm_history() if h.get("status") == "deployed"]
-        if deployed:
-            state["prev_revision"] = deployed[-1]["revision"]
-            rc, o, _ = sh(["helm", "get", "values", RELEASE, "-n", NS, "-o", "json"])
-            state["live"] = json.loads(o).get("version", "?") if rc == 0 and o.strip() else "?"
+        if EXTERNAL:
+            state["live"] = "none"           # no Helm record exists: the live version comes from the Rollout below
         else:
-            state["live"] = "none"
+            deployed = [h for h in helm_history() if h.get("status") == "deployed"]
+            if deployed:
+                state["prev_revision"] = deployed[-1]["revision"]
+                rc, o, _ = sh(["helm", "get", "values", RELEASE, "-n", NS, "-o", "json"])
+                state["live"] = json.loads(o).get("version", "?") if rc == 0 and o.strip() else "?"
+            else:
+                state["live"] = "none"
         r = rollout()
         if r:
             state["prev_hash"] = r.get("status", {}).get("currentPodHash")
             state["cur_strategy"] = r.get("metadata", {}).get("labels", {}).get("delivery-strategy")
+            if EXTERNAL:
+                state["prev_revision"] = "external"   # a live Rollout exists, so this is not a first install
+                state["live"] = live_version(r)
             earlier = r.get("status", {}).get("phase")
             if earlier != "Healthy":
                 # An earlier rollout never finished (paused, still progressing or degraded). Starting another
                 # one, or reporting "nothing to do", would hide that, so stop and leave the cluster as it is.
                 state["phase"] = "blocked"
+                way_out = ("restore the previous version in the deploy tool" if EXTERNAL
+                           else "run 'helm rollback %s' in namespace %s" % (RELEASE, NS))
                 note(state, "BLOCKED: an earlier rollout of %s is unfinished (phase %s). Finish it with Promote or "
-                            "Abort, or run 'helm rollback %s' in namespace %s, then run this release again"
-                     % (RELEASE, earlier or "unknown", RELEASE, NS))
+                            "Abort, or %s, then run this release again" % (RELEASE, earlier or "unknown", way_out))
                 finish_state(state)
                 sys.exit(1)
-    note(state, "plan: %s rollout of %s (live is %s, previous Helm revision %s)"
-         % (strategy, version, state["live"], state["prev_revision"]))
+    note(state, "plan: %s rollout of %s (live is %s, %s)"
+         % (strategy, version, state["live"],
+            "deployed by an external tool" if EXTERNAL else "previous Helm revision %s" % state["prev_revision"]))
     save(state)
     out("strategy", strategy)
 
@@ -234,6 +255,10 @@ def helm_upgrade(state, version, fail_health, step_seconds):
 
 
 def cmd_start():
+    if EXTERNAL:
+        print("start is not used when another tool deploys (deploy-tool external): let that tool change the "
+              "version, then run watch")
+        sys.exit(2)
     state = load()
     state["phase"] = "deploying"
     if MODE == "sim":
@@ -382,7 +407,8 @@ def cmd_decide():
         finish_state(state)
     else:
         state["traffic"], state["phase"] = 0, "aborted"
-        note(state, "aborted; live stays %s (revert will restore Helm to match)" % state["live"])
+        note(state, "aborted; live stays %s (%s)" % (state["live"],
+             "restore the previous version through the deploy tool" if EXTERNAL else "revert will restore Helm to match"))
         finish_state(state)
         print("run marked failed so the release does not move on")
         sys.exit(1)
@@ -403,7 +429,9 @@ def cmd_revert():
         if r and r.get("status", {}).get("phase") not in ("Healthy",):
             sh(["kubectl", "patch", "rollout", RELEASE, "-n", NS, "--subresource=status", "--type=merge",
                 "-p", '{"status":{"abort":true}}'])
-        if state.get("prev_revision"):
+        if EXTERNAL:
+            note(state, "no Helm rollback: the tool that deployed must restore the previous version (%s)" % state["live"])
+        elif state.get("prev_revision"):
             note(state, "rolling Helm back to revision %s (version %s)" % (state["prev_revision"], state["live"]))
             args = ["helm", "rollback", RELEASE, str(state["prev_revision"]), "-n", NS, "--timeout", "60s"]
             if helm_supports_server_side():
@@ -438,8 +466,9 @@ def cmd_summary():
         outcome = "No change (already live)"
     facts = []
     if MODE == "real":
-        hist = helm_history()
-        facts.append("| Helm revision | %s |" % (hist[-1]["revision"] if hist else "none"))
+        if not EXTERNAL:
+            hist = helm_history()
+            facts.append("| Helm revision | %s |" % (hist[-1]["revision"] if hist else "none"))
         r = rollout()
         if r:
             facts.append("| Rollout phase | %s |" % r.get("status", {}).get("phase", "?"))
