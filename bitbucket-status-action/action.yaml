@@ -1,0 +1,219 @@
+apiVersion: automation.cloudbees.io/v1alpha1
+kind: action
+name: 'Bitbucket build status'
+description: 'Posts a build status (in progress, successful, failed, stopped) to a commit in Bitbucket Cloud or Bitbucket Data Center, with clear error messages for a bad token, a missing repository or commit, a private CA and a proxy.'
+
+inputs:
+  server-type:
+    description: "cloud = Bitbucket Cloud (bitbucket.org). datacenter = Bitbucket Data Center or Server (your own Bitbucket host)."
+    required: false
+    default: 'cloud'
+  api-url:
+    description: "Base URL of the API. Cloud: leave empty (https://api.bitbucket.org/2.0). Data Center: the base URL of your Bitbucket, for example https://bitbucket.example.com (required)."
+    required: false
+    default: ''
+  workspace:
+    description: "Cloud only: the Bitbucket workspace id (the first part of the repository URL)."
+    required: false
+    default: ''
+  repository:
+    description: "Cloud only: the repository slug (the second part of the repository URL)."
+    required: false
+    default: ''
+  commit:
+    description: "Full commit sha to attach the status to."
+    required: true
+  state:
+    description: "INPROGRESS, SUCCESSFUL, FAILED or STOPPED. Data Center supports INPROGRESS, SUCCESSFUL and FAILED only."
+    required: true
+  key:
+    description: "A unique key for this status, at most 40 characters, for example unify-ci. Posting again with the same key updates the earlier status."
+    required: false
+    default: 'unify-ci'
+  name:
+    description: "The name shown next to the status in Bitbucket."
+    required: false
+    default: 'CloudBees Unify'
+  description:
+    description: "A short text shown with the status."
+    required: false
+    default: ''
+  url:
+    description: "A link to the Unify run, shown in Bitbucket (required by Bitbucket)."
+    required: false
+    default: 'https://cloudbees.io'
+  token:
+    description: "A Bitbucket access token (Cloud: repository, project or workspace access token with repository write; Data Center: an HTTP access token with repository write). Pass it from a secret. It is sent as a Bearer token and never printed."
+    required: true
+  username:
+    description: "Optional. Set it ONLY for a personal Atlassian API token: the token is then sent with HTTP Basic auth as username:token (username = your Atlassian account email). Leave it empty for repository, project or workspace access tokens (and Data Center HTTP access tokens), which are sent as a Bearer token."
+    required: false
+    default: ''
+  verify-commit:
+    description: "true (default) to check first that the commit exists (Bitbucket Cloud only; needs repository read access). Bitbucket Cloud accepts a status for a commit that does not exist and shows it nowhere, so this catches a wrong sha. false to skip the check."
+    required: false
+    default: 'true'
+  ca-cert:
+    description: "Optional PEM text of a private CA that signed the Bitbucket certificate (Data Center). On an Edge Runner, the runner's trust_bundle makes this unnecessary."
+    required: false
+    default: ''
+  fail-on-error:
+    description: "true to fail the step when the status could not be posted. false to only print a warning (so a Bitbucket problem never hides the real build result)."
+    required: false
+    default: 'true'
+
+outputs:
+  result:
+    value: ${{ steps.run.outputs.result }}
+    description: 'posted or failed.'
+  http-code:
+    value: ${{ steps.run.outputs.http-code }}
+    description: 'The HTTP status code returned by Bitbucket, or error when it could not be reached.'
+  message:
+    value: ${{ steps.run.outputs.message }}
+    description: 'What happened, in plain words.'
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      name: Post the Bitbucket build status
+      uses: docker://alpine:3.20
+      run: |
+        set -u
+        if command -v apk >/dev/null 2>&1; then apk add --no-cache curl jq ca-certificates >/dev/null; fi
+
+        out="${CLOUDBEES_OUTPUTS:?}"
+        work="$(mktemp -d "${TMPDIR:-/tmp}/bbstatus.XXXXXX")"
+        trap 'rm -rf "$work"' EXIT
+        put() { printf '%s' "$2" > "$out/$1"; }
+
+        # curl ignores an uppercase HTTP_PROXY for plain http, so copy the uppercase proxy variables to lowercase when the lowercase ones are not set.
+        proxy_seen=""
+        for pv in http_proxy https_proxy no_proxy all_proxy; do
+          up="$(printf '%s' "$pv" | tr 'a-z' 'A-Z')"
+          eval "lowv=\${${pv}:-}"; eval "upv=\${${up}:-}"
+          if [ -z "$lowv" ] && [ -n "$upv" ]; then export "$pv=$upv"; fi
+          if [ -n "$lowv$upv" ]; then proxy_seen="${proxy_seen} ${pv}"; fi
+        done
+        [ -n "$proxy_seen" ] && echo "Proxy settings found in the environment (values not printed):${proxy_seen}"
+
+        # Finish: print the message, set the outputs, then fail or only warn depending on fail-on-error.
+        finish() {
+          put result "$1"; put http-code "$2"; put message "$3"
+          if [ "$1" = "posted" ]; then echo "$3"; exit 0; fi
+          if [ "${INPUT_FAIL_ON_ERROR:-true}" = "false" ]; then echo "Warning: $3 (fail-on-error is false, so this step does not fail)" >&2; exit 0; fi
+          echo "Bitbucket: $3" >&2; exit 1
+        }
+
+        # 1. Check the inputs. The token is read from the environment and is never printed.
+        stype="${INPUT_SERVER_TYPE:-cloud}"
+        case "$stype" in cloud|datacenter) ;; *) finish failed input "server-type must be cloud or datacenter, not '${stype}'." ;; esac
+        [ -n "${INPUT_TOKEN:-}" ] || finish failed input "the token input is empty. Pass it from a secret."
+        commit="${INPUT_COMMIT:-}"
+        case "$commit" in ''|*[!0-9a-fA-F]*) finish failed input "commit must be a full commit sha (letters a-f and digits only)." ;; esac
+        [ "${#commit}" -ge 7 ] || finish failed input "commit is too short, use the full sha."
+        state="${INPUT_STATE:-}"
+        case "$stype:$state" in
+          cloud:INPROGRESS|cloud:SUCCESSFUL|cloud:FAILED|cloud:STOPPED|datacenter:INPROGRESS|datacenter:SUCCESSFUL|datacenter:FAILED) ;;
+          datacenter:STOPPED) finish failed input "Bitbucket Data Center does not support the state STOPPED. Use INPROGRESS, SUCCESSFUL or FAILED." ;;
+          *) finish failed input "state must be INPROGRESS, SUCCESSFUL, FAILED or STOPPED (Cloud), or INPROGRESS, SUCCESSFUL, FAILED (Data Center). Got '${state}'." ;;
+        esac
+        key="${INPUT_KEY:-unify-ci}"
+        [ "${#key}" -le 40 ] || finish failed input "key is longer than 40 characters (${#key})."
+        [ -n "$key" ] || finish failed input "key is empty."
+
+        if [ "$stype" = "cloud" ]; then
+          base="${INPUT_API_URL:-https://api.bitbucket.org/2.0}"; base="${base%/}"
+          [ -n "${INPUT_WORKSPACE:-}" ] && [ -n "${INPUT_REPOSITORY:-}" ] || finish failed input "for Bitbucket Cloud, set workspace and repository."
+          case "${INPUT_WORKSPACE}${INPUT_REPOSITORY}" in *[!A-Za-z0-9._~-]*) finish failed input "workspace and repository may only contain letters, digits, dot, dash, underscore and tilde." ;; esac
+          endpoint="${base}/repositories/${INPUT_WORKSPACE}/${INPUT_REPOSITORY}/commit/${commit}/statuses/build"
+          target="${INPUT_WORKSPACE}/${INPUT_REPOSITORY}"
+        else
+          base="${INPUT_API_URL:-}"
+          [ -n "$base" ] || finish failed input "for Bitbucket Data Center, set api-url to the base URL of your Bitbucket, for example https://bitbucket.example.com."
+          base="${base%/}"
+          endpoint="${base}/rest/build-status/1.0/commits/${commit}"
+          target="commit ${commit}"
+        fi
+        case "$base" in http://*|https://*) ;; *) finish failed input "api-url must start with http:// or https://." ;; esac
+
+        # 2. Build the JSON body with jq so quotes and newlines in the texts are escaped correctly.
+        jq -n --arg key "$key" --arg state "$state" --arg name "${INPUT_NAME:-CloudBees Unify}" \
+              --arg url "${INPUT_URL:-https://cloudbees.io}" --arg description "${INPUT_DESCRIPTION:-}" \
+              '{key:$key, state:$state, name:$name, url:$url, description:$description}' > "$work/body.json"
+
+        # 3. A helper that sends one request with the right authentication and CA, and a helper that explains network errors.
+        if [ -n "${INPUT_CA_CERT:-}" ]; then printf '%s\n' "$INPUT_CA_CERT" > "$work/ca.pem"; fi
+        # call <method> <url> <output file> [more curl arguments]: sets code (HTTP status) and curl_rc.
+        call() {
+          m="$1"; u="$2"; o="$3"; shift 3
+          set -- -sS -o "$o" -w '%{http_code}' --connect-timeout 15 --max-time 60 -X "$m" "$@"
+          if [ -n "${INPUT_USERNAME:-}" ]; then
+            set -- "$@" -u "${INPUT_USERNAME}:${INPUT_TOKEN}"
+          else
+            set -- "$@" -H "Authorization: Bearer ${INPUT_TOKEN}"
+          fi
+          if [ -f "$work/ca.pem" ]; then set -- "$@" --cacert "$work/ca.pem"; fi
+          curl_rc=0
+          code="$(curl "$@" "$u" 2>"$work/curl.err")" || curl_rc=$?
+        }
+        net_error() {
+          case "$curl_rc" in
+            60|51|58|59|77|83) finish failed error "the certificate of ${base} is not trusted (curl error ${curl_rc}). If Bitbucket uses a private CA, pass the CA certificate (PEM text) in ca-cert, or let the Edge Runner trust it with trust_bundle." ;;
+            35|66) finish failed error "the TLS handshake with ${base} failed (curl error ${curl_rc}). Check that api-url uses the right scheme and port." ;;
+            6) finish failed error "could not resolve the host name of ${base} (curl error 6). Check api-url and DNS, and the proxy." ;;
+            7) finish failed error "connection to ${base} was refused (curl error 7). Check api-url, the port and the proxy." ;;
+            28) finish failed error "the request to ${base} timed out (curl error 28). Check the network path and the proxy." ;;
+            *) finish failed error "could not reach ${base} (curl error ${curl_rc}). Check the URL, the network path (use an Edge Runner for a private Bitbucket), the proxy and the CA certificate." ;;
+          esac
+        }
+        explain() { jq -r '(.error.message // .errors[0].message // .message // empty)' "$1" 2>/dev/null | head -c 300; }
+
+        # 4. Bitbucket Cloud accepts a status for a commit that does not exist and shows it nowhere, so check that the commit exists first.
+        verify="${INPUT_VERIFY_COMMIT:-true}"
+        case "$verify" in true|false) ;; *) finish failed input "verify-commit must be true or false." ;; esac
+        if [ "$stype" = "cloud" ] && [ "$verify" = "true" ]; then
+          call GET "${base}/repositories/${INPUT_WORKSPACE}/${INPUT_REPOSITORY}/commit/${commit}" "$work/vresp.txt"
+          if [ "$curl_rc" -ne 0 ]; then net_error; fi
+          vdetail="$(explain "$work/vresp.txt")"
+          case "$code" in
+            200) echo "Commit ${commit} exists in ${target}." ;;
+            404) finish failed "$code" "the commit ${commit} or the repository ${target} was not found (HTTP 404). Bitbucket would accept a status for a commit that does not exist and show it nowhere, so nothing was posted. Use the pushed commit or the pull request head sha, and check that the token can see the repository. ${vdetail}" ;;
+            401) finish failed "$code" "Bitbucket rejected the token (HTTP 401). The token is wrong, expired or revoked, or (for a personal API token) the username is not the account email that owns the token. ${vdetail}" ;;
+            403) finish failed "$code" "the token is not allowed to read the repository (HTTP 403), so the commit could not be checked. Give it repository read access, or set verify-commit to false. ${vdetail}" ;;
+            *) finish failed "$code" "unexpected answer while checking the commit (HTTP ${code}). ${vdetail}" ;;
+          esac
+        elif [ "$stype" != "cloud" ] && [ "$verify" = "true" ]; then
+          echo "verify-commit applies only to Bitbucket Cloud, so the commit was not checked."
+        fi
+
+        # 5. Post the status.
+        call POST "$endpoint" "$work/resp.txt" -H 'Content-Type: application/json' --data @"$work/body.json"
+        if [ "$curl_rc" -ne 0 ]; then net_error; fi
+        detail="$(explain "$work/resp.txt")"
+        case "$code" in
+          200|201|204) finish posted "$code" "Bitbucket status ${state} posted for ${target} (key ${key}, HTTP ${code})." ;;
+          401) finish failed "$code" "Bitbucket rejected the token (HTTP 401). The token is wrong, expired or revoked, or (for a personal API token) the username is not the account email that owns the token. ${detail}" ;;
+          403) finish failed "$code" "the token is valid but is not allowed to write build statuses (HTTP 403). It needs repository write access. ${detail}" ;;
+          404) finish failed "$code" "not found (HTTP 404): check the workspace, repository and commit sha, and that the token can see the repository. ${detail}" ;;
+          400) finish failed "$code" "Bitbucket did not accept the status (HTTP 400): check key, state and url. ${detail}" ;;
+          *) finish failed "$code" "unexpected answer from Bitbucket (HTTP ${code}). ${detail}" ;;
+        esac
+      shell: sh
+      env:
+        INPUT_SERVER_TYPE: ${{ inputs.server-type }}
+        INPUT_API_URL: ${{ inputs.api-url }}
+        INPUT_WORKSPACE: ${{ inputs.workspace }}
+        INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_COMMIT: ${{ inputs.commit }}
+        INPUT_STATE: ${{ inputs.state }}
+        INPUT_KEY: ${{ inputs.key }}
+        INPUT_NAME: ${{ inputs.name }}
+        INPUT_DESCRIPTION: ${{ inputs.description }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_TOKEN: ${{ inputs.token }}
+        INPUT_USERNAME: ${{ inputs.username }}
+        INPUT_VERIFY_COMMIT: ${{ inputs.verify-commit }}
+        INPUT_CA_CERT: ${{ inputs.ca-cert }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
