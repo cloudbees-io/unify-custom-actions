@@ -361,6 +361,12 @@ runs:
             note(state, "plan: %s rollout of %s (live is %s, %s)"
                  % (strategy, version, state["live"],
                     "deployed by an external tool" if EXTERNAL else "previous Helm revision %s" % state["prev_revision"]))
+            if MODE == "real" and EXTERNAL and r and state["live"] == version and state["cur_strategy"] == strategy:
+                # A rerun after the deploy tool already installed this version: the pod template will not change, so
+                # watch would wait for a new pod hash that never comes. Same rule as the Helm path: nothing to do.
+                note(state, "version %s is already live with the same strategy: nothing to do" % version)
+                state["phase"] = "done"
+                state["unchanged"] = True
             save(state)
             out("strategy", strategy)
 
