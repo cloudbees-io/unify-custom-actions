@@ -111,4 +111,22 @@ fresh; rollout_json h1 Healthy
 TOOL=helm run plan STRATEGY=bluegreen VERSION=1.6.0
 check "helm mode: plan still calls helm history" $(grep -q "^helm history" "$W/log" && echo 0 || echo 1)
 
+# 10. rerun: the version is already live with the same strategy, so watch must not wait for a new pod hash
+fresh; rollout_json h1 Healthy
+run plan STRATEGY=bluegreen VERSION=1.5.0
+check "already live: plan exit 0" $(ok $CODE)
+check "already live: state says unchanged" $([ "$(state '.get("unchanged")')" = "True" ] && echo 0 || echo 1)
+run watch
+check "already live: watch exit 0 without waiting for a new pod hash" $(ok $CODE)
+check "already live: needs-approval false" $([ "$(out needs-approval)" = "false" ] && echo 0 || echo 1)
+run summary
+check "already live: outcome says no change" $([ "$(out outcome)" = "No change (already live)" ] && echo 0 || echo 1)
+check "already live: not reported as promoted" $([ "$(out promoted)" = "false" ] && echo 0 || echo 1)
+check "already live: helm was never called" $([ "$(helm_calls)" = "0" ] && echo 0 || echo 1)
+
+# 11. a different strategy for the same version is not treated as already live
+fresh; rollout_json h1 Healthy
+run plan STRATEGY=canary VERSION=1.5.0 CANARY_STEPS=33,66
+check "other strategy: not marked unchanged" $([ "$(state '.get("unchanged")')" = "None" ] && echo 0 || echo 1)
+
 echo; echo "Passed $PASS, failed $FAIL"; [ "$FAIL" -eq 0 ]
