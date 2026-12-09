@@ -98,7 +98,7 @@ jobs:
           role-external-id: ""
           http-proxy: ""
       - id: gate
-        uses: tdesai2705/unify-custom-actions/terraform-plan-gate@v0.3.0
+        uses: cloudbees-io/unify-custom-actions/terraform-plan-gate@v0.9.1
         with:
           working-directory: <terraform-folder>
           backend-config: |
@@ -127,7 +127,7 @@ jobs:
     needs: [plan, approve]
     if: ${{ needs.plan.outputs.has-changes == 'true' }}
     # same login block as above, then:
-    #   uses: tdesai2705/unify-custom-actions/terraform-apply-if-approved@v0.3.0
+    #   uses: cloudbees-io/unify-custom-actions/terraform-apply-if-approved@v0.9.1
     #   with: approved-plan-hash: ${{ needs.plan.outputs.plan-hash }}
     #         plus the SAME working-directory, backend-config, var-file, env-vars and plan-args as the plan step
 ```

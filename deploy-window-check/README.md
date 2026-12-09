@@ -44,7 +44,7 @@ With `start-hour: 18`, `end-hour: 6` and `allowed-days: 4,5,6` (Thursday to Satu
 
 ```yaml
 - id: window
-  uses: tdesai2705/unify-custom-actions/deploy-window-check@<tag or commit>
+  uses: cloudbees-io/unify-custom-actions/deploy-window-check@v0.9.1
   with:
     timezone: ${{ vars.DEPLOY_TIMEZONE }}
     allowed-days: ${{ vars.DEPLOY_DAYS }}
@@ -64,6 +64,6 @@ Every value comes from a Unify property, so each team and environment sets its o
 - Behavior change from the earlier version: `start-hour` larger than `end-hour` used to mean "never allowed". It now means an overnight window.
 
 ## Tested
-Run in the `alpine:3.20` image the action uses, with 34 cases and a fixed clock: overnight window boundaries, weekday handling after midnight, blackout dates and ranges (including the early hours of a blackout day), both daylight-saving changes in US Eastern, India, the old UTC behavior, warn mode, and bad configuration (unknown zone name, bad hours, bad weekday, bad dates), which must stop the step. All 34 passed. The Unify run is recorded in the repository README.
+Run in the `alpine:3.20` image the action uses, with 34 cases and a fixed clock: overnight window boundaries, weekday handling after midnight, blackout dates and ranges (including the early hours of a blackout day), both daylight-saving changes in US Eastern, India, the old UTC behavior, warn mode, and bad configuration (unknown zone name, bad hours, bad weekday, bad dates), which must stop the step. All 34 passed. The Unify run is recorded in the [testing status](../docs/testing-status.md).
 
 Not tested: a real run in a customer environment, a zone name from the tz database in an image that has the data, and windows measured in minutes.

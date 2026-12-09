@@ -9,7 +9,7 @@ Use it instead of keeping a cluster token in a CI secret. The built-in `hashicor
 You need all of this in place before the action can work.
 
 1. **Vault runs inside the same cluster, or can reach the cluster API.** Vault's service account creates the tokens.
-2. **The Kubernetes secrets engine is enabled and configured** (for example at `adp-k8s/`). When Vault runs in the cluster, `vault write -f <mount>/config` is enough.
+2. **The Kubernetes secrets engine is enabled and configured** (for example at `kubernetes/`). When Vault runs in the cluster, `vault write -f <mount>/config` is enough.
 3. **One Vault role per environment**, tied to a single namespace and service account:
    ```
    vault write <mount>/roles/<name> allowed_kubernetes_namespaces=<namespace> service_account_name=<sa> token_default_ttl=15m token_max_ttl=30m
@@ -32,11 +32,11 @@ You need all of this in place before the action can work.
 | `vault-addr` | required | Vault address |
 | `role-id` | required | AppRole role ID (not secret on its own) |
 | `secret-id` | required | AppRole secret ID, pass it from `secrets` |
-| `k8s-role` | required | Vault Kubernetes role, for example `adp-dit` |
+| `k8s-role` | required | Vault Kubernetes role, for example `my-k8s-role` |
 | `namespace` | required | Namespace the token is for. Vault refuses one the role does not allow |
 | `server` | required | Kubernetes API server URL |
 | `ca-cert` | required | Cluster CA certificate, base64 |
-| `k8s-mount` | `adp-k8s` | Where the Kubernetes secrets engine is mounted |
+| `k8s-mount` | `kubernetes` | Where the Kubernetes secrets engine is mounted |
 | `ttl` | empty | Lifetime to ask for, for example `10m`. Empty uses the role default |
 | `tls-server-name` | empty | Name to check in the API certificate when you reach it by an address that is not on it |
 | `vault-ca-cert` | empty | PEM certificate to trust when Vault uses a private CA or sits behind a proxy |
@@ -59,15 +59,15 @@ jobs:
     environment: DIT          # the environment holds NAMESPACE as a key
     steps:
       - id: login
-        uses: tdesai2705/unify-custom-actions/vault-k8s-login@v0.5.0
+        uses: cloudbees-io/unify-custom-actions/vault-k8s-login@v0.9.1
         with:
-          vault-addr: ${{ vars.ADP_VAULT_ADDR }}
-          role-id: ${{ vars.ADP_VAULT_ROLE_ID }}
-          secret-id: ${{ secrets.ADP_VAULT_SECRET_ID }}
-          k8s-role: adp-dit
+          vault-addr: ${{ vars.VAULT_ADDR }}
+          role-id: ${{ vars.VAULT_ROLE_ID }}
+          secret-id: ${{ secrets.VAULT_SECRET_ID }}
+          k8s-role: my-k8s-role
           namespace: ${{ vars.NAMESPACE }}
-          server: ${{ vars.ADP_K8S_SERVER }}
-          ca-cert: ${{ vars.ADP_K8S_CA }}
+          server: ${{ vars.K8S_SERVER }}
+          ca-cert: ${{ vars.K8S_CA }}
       - uses: docker://alpine/k8s:1.35.9
         shell: sh
         env:
@@ -98,4 +98,4 @@ A job cannot mix `uses` steps and plain script steps in Unify, so the second ste
 - The `alpine/k8s` image tag is fixed in the action. Keep `kubectl` within one minor version of the cluster.
 
 ## Tested
-See the status table in the repository README.
+See the [testing status](../docs/testing-status.md).

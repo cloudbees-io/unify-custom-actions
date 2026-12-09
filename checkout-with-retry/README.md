@@ -13,13 +13,13 @@ Checks out the code. If the first attempt fails, it waits and tries a second tim
 ## Example
 
 ```yaml
-- uses: tdesai2705/unify-custom-actions/checkout-with-retry@main
+- uses: cloudbees-io/unify-custom-actions/checkout-with-retry@v0.9.1
 ```
 
 ## Limits
 - The second attempt checks out the branch tip, not the merge with the target branch, and it does not work for forks.
 - Experimental. The failure it targets has not been reproduced on Bitbucket, so whether it fixes that case is unknown.
-- Inside an action Unify exposes only `steps.<id>.outputs`, not `steps.<id>.outcome`. So the retry decides by checking whether the first checkout returned a `commit` output. It also depends on `continue-on-error` being honored for a step inside an action. See the status table in the repository README.
+- Inside an action Unify exposes only `steps.<id>.outputs`, not `steps.<id>.outcome`. So the retry decides by checking whether the first checkout returned a `commit` output. It also depends on `continue-on-error` being honored for a step inside an action. See the [testing status](../docs/testing-status.md).
 
 ## Tested
-See the status table in the repository README.
+See the [testing status](../docs/testing-status.md).

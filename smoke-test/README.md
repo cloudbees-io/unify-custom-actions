@@ -25,7 +25,7 @@ The step fails when the check does not pass, so the run stops before a promotion
 ## Example
 
 ```yaml
-- uses: tdesai2705/unify-custom-actions/smoke-test@main
+- uses: cloudbees-io/unify-custom-actions/smoke-test@v0.9.1
   with:
     url: https://my-app.example.com/health
     contains: ok
@@ -37,4 +37,4 @@ The step fails when the check does not pass, so the run stops before a promotion
 - It installs `curl` into a small Alpine image at run time, so the runner needs access to the Alpine package mirror.
 
 ## Tested
-See the status table in the repository README.
+See the [testing status](../docs/testing-status.md).

@@ -6,7 +6,7 @@ The credentials last minutes, are never printed and are never returned as an out
 
 ## Prerequisites
 
-1. **The AWS secrets engine is enabled in Vault** (for example at `adp-aws/`) and configured with the key of a small IAM user whose only rights are to assume the target role and to rotate its own key. After setup, run `vault write -f <mount>/config/rotate-root` so only Vault knows the key.
+1. **The AWS secrets engine is enabled in Vault** (for example at `aws/`) and configured with the key of a small IAM user whose only rights are to assume the target role and to rotate its own key. After setup, run `vault write -f <mount>/config/rotate-root` so only Vault knows the key.
 2. **A Vault role of type `assumed_role`:**
    ```
    vault write <mount>/roles/<name> credential_type=assumed_role role_arns=<role ARN> default_sts_ttl=30m max_sts_ttl=1h
@@ -26,8 +26,8 @@ The credentials last minutes, are never printed and are never returned as an out
 | `vault-addr` | empty | Vault address. Required for login |
 | `role-id` | empty | AppRole role ID. Required for login |
 | `secret-id` | empty | AppRole secret ID, pass it from `secrets`. Required for login |
-| `aws-role` | empty | Vault AWS role, for example `adp-terraform`. Required for login |
-| `aws-mount` | `adp-aws` | Where the AWS engine is mounted |
+| `aws-role` | empty | Vault AWS role, for example `my-terraform-role`. Required for login |
+| `aws-mount` | `aws` | Where the AWS engine is mounted |
 | `ttl` | empty | Lifetime to ask for, for example `15m`. Empty uses the role default |
 | `region` | `us-east-1` | Region written to the config file |
 | `vault-ca-cert` | empty | PEM certificate to trust when Vault uses a private CA or sits behind a proxy |
@@ -45,14 +45,14 @@ The credentials last minutes, are never printed and are never returned as an out
 ```yaml
 steps:
   - name: Get AWS credentials from Vault
-    uses: tdesai2705/unify-custom-actions/vault-aws-login@v0.6.0
+    uses: cloudbees-io/unify-custom-actions/vault-aws-login@v0.9.1
     with:
-      vault-addr: ${{ vars.ADP_VAULT_ADDR }}
-      role-id: ${{ vars.ADP_VAULT_ROLE_ID }}
-      secret-id: ${{ secrets.ADP_VAULT_SECRET_ID }}
-      aws-role: adp-terraform
+      vault-addr: ${{ vars.VAULT_ADDR }}
+      role-id: ${{ vars.VAULT_ROLE_ID }}
+      secret-id: ${{ secrets.VAULT_SECRET_ID }}
+      aws-role: my-terraform-role
   - name: Terraform plan
-    uses: tdesai2705/unify-custom-actions/terraform-plan-gate@v0.3.0
+    uses: cloudbees-io/unify-custom-actions/terraform-plan-gate@v0.9.1
     with:
       working-directory: infra
       backend-config: |
@@ -61,7 +61,7 @@ steps:
         region=us-east-1
   - name: Remove the AWS credentials
     if: ${{ always() }}
-    uses: tdesai2705/unify-custom-actions/vault-aws-login@v0.6.0
+    uses: cloudbees-io/unify-custom-actions/vault-aws-login@v0.9.1
     with:
       operation: logout
 ```
@@ -81,4 +81,4 @@ A job cannot mix `uses` steps and plain script steps in Unify, so all steps abov
 - A private CA or proxy in front of Vault: the `vault-ca-cert` input is there but untested.
 
 ## Tested
-See the status table in the repository README.
+See the [testing status](../docs/testing-status.md).

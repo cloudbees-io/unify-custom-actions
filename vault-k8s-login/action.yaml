@@ -15,9 +15,9 @@ inputs:
     required: true
   k8s-mount:
     description: Path where the Kubernetes secrets engine is mounted in Vault.
-    default: adp-k8s
+    default: kubernetes
   k8s-role:
-    description: Name of the Vault Kubernetes role to use, for example adp-dit.
+    description: Name of the Vault Kubernetes role to use, for example my-k8s-role.
     required: true
   namespace:
     description: The Kubernetes namespace the token is for. Vault refuses a namespace the role does not allow.

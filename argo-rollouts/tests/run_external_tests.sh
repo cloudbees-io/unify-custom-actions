@@ -41,7 +41,7 @@ EOF
 run() { # command [extra env...]
   local cmd="$1"; shift
   mkdir -p "$W/work"
-  RUNOUT="$(cd "$W/work" && env -i PATH="$W/bin:$PATH" MODE=real DEPLOY_TOOL="${TOOL-external}" RELEASE=monorepo-api NAMESPACE=adp-poc-ipe \
+  RUNOUT="$(cd "$W/work" && env -i PATH="$W/bin:$PATH" MODE=real DEPLOY_TOOL="${TOOL-external}" RELEASE=monorepo-api NAMESPACE=my-namespace \
     POLL_SECONDS=0.05 WATCH_TIMEOUT=3 CLOUDBEES_OUTPUTS="$W/out" FAKE_LOG="$W/log" FAKE_ROLLOUT="$W/rollout.json" "$@" python3 "$PY" "$cmd" 2>&1)"
   CODE=$?
 }
