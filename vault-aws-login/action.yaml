@@ -18,9 +18,9 @@ inputs:
     default: ""
   aws-mount:
     description: Path where the AWS secrets engine is mounted in Vault.
-    default: adp-aws
+    default: aws
   aws-role:
-    description: Name of the Vault AWS role to use, for example adp-terraform. Required for login.
+    description: Name of the Vault AWS role to use, for example my-terraform-role. Required for login.
     default: ""
   ttl:
     description: Optional. Lifetime to ask for, for example 15m. Empty uses the role default.

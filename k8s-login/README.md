@@ -24,7 +24,7 @@ Writes a kubeconfig for a cluster from a server address, a CA certificate and a 
 
 ```yaml
 - id: login
-  uses: tdesai2705/unify-custom-actions/k8s-login@main
+  uses: cloudbees-io/unify-custom-actions/k8s-login@v0.9.1
   with:
     server: ${{ vars.K8S_SERVER }}
     ca-cert: ${{ vars.K8S_CA }}
@@ -49,4 +49,4 @@ Writes a kubeconfig for a cluster from a server address, a CA certificate and a 
 - The `kubectl` version is fixed by the image tag `alpine/k8s:1.35.9`. Keep it within one minor version of the cluster.
 
 ## Tested
-See the status table in the repository README.
+See the [testing status](../docs/testing-status.md).

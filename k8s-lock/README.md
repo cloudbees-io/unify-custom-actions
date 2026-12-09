@@ -29,15 +29,15 @@ Outputs: `acquired` (`true` or `false`) and `holder`.
 ```yaml
 steps:
   - id: login
-    uses: tdesai2705/unify-custom-actions/k8s-login@main
+    uses: cloudbees-io/unify-custom-actions/k8s-login@v0.9.1
     with: { server: "${{ vars.K8S_SERVER }}", ca-cert: "${{ vars.K8S_CA }}", token: "${{ secrets.K8S_TOKEN }}", namespace: my-namespace }
   - name: Take the deploy lock (wait up to 10 minutes)
-    uses: tdesai2705/unify-custom-actions/k8s-lock@main
+    uses: cloudbees-io/unify-custom-actions/k8s-lock@v0.9.1
     with: { operation: acquire, name: prod, namespace: my-namespace, wait-seconds: "600", kubeconfig: "${{ steps.login.outputs.kubeconfig }}" }
   # ... deploy steps ...
   - name: Release the lock
     if: ${{ always() }}
-    uses: tdesai2705/unify-custom-actions/k8s-lock@main
+    uses: cloudbees-io/unify-custom-actions/k8s-lock@v0.9.1
     with: { operation: release, name: prod, namespace: my-namespace, kubeconfig: "${{ steps.login.outputs.kubeconfig }}" }
 ```
 
@@ -49,4 +49,4 @@ steps:
 - Run time is measured on the runner and the cluster clock is not used, so runner clocks should be roughly in step.
 
 ## Tested
-See the status table in the repository README.
+See the [testing status](../docs/testing-status.md).

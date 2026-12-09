@@ -23,7 +23,7 @@ After a deploy, records the deployed artifact in Unify (so the environment shows
 ## Example
 
 ```yaml
-- uses: tdesai2705/unify-custom-actions/deploy-record@main
+- uses: cloudbees-io/unify-custom-actions/deploy-record@v0.9.1
   with:
     environment: ${{ inputs.environment }}
     artifact-id: ${{ inputs.artifact-id }}
@@ -38,4 +38,4 @@ After a deploy, records the deployed artifact in Unify (so the environment shows
 - Do not combine it with another registration of the same artifact version.
 
 ## Tested
-See the status table in the repository README.
+See the [testing status](../docs/testing-status.md).

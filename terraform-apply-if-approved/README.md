@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: cloudbees-io/checkout@v2
       - id: gate
-        uses: tdesai2705/unify-custom-actions/terraform-plan-gate@v0.3.0
+        uses: cloudbees-io/unify-custom-actions/terraform-plan-gate@v0.9.1
 
   approval:
     needs: plan
@@ -62,7 +62,7 @@ jobs:
     steps:
       - uses: cloudbees-io/checkout@v2
       # the cloud login step goes here again
-      - uses: tdesai2705/unify-custom-actions/terraform-apply-if-approved@v0.3.0
+      - uses: cloudbees-io/unify-custom-actions/terraform-apply-if-approved@v0.9.1
         with:
           approved-plan-hash: ${{ needs.plan.outputs.plan-hash }}
 ```

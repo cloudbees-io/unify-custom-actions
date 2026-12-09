@@ -15,7 +15,7 @@ Status: reference action, tested against a mock Bitbucket (51 checks, `tests/run
 ```yaml
 - name: Tell Bitbucket the build failed
   if: ${{ failure() }}
-  uses: tdesai2705/unify-custom-actions/bitbucket-status-action@main
+  uses: cloudbees-io/unify-custom-actions/bitbucket-status-action@v0.9.1
   with:
     workspace: my-workspace
     repository: my-repo

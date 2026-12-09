@@ -52,7 +52,7 @@ jobs:
       - uses: cloudbees-io/checkout@v2
       # a cloud login step goes here
       - id: gate
-        uses: tdesai2705/unify-custom-actions/terraform-plan-gate@v0.3.0
+        uses: cloudbees-io/unify-custom-actions/terraform-plan-gate@v0.9.1
         with:
           working-directory: infra
           backend-config: |

@@ -22,7 +22,7 @@ Reads one artifact from the release manifest and returns its `id`, `version` and
 
 ```yaml
 - id: m
-  uses: tdesai2705/unify-custom-actions/read-release-manifest@main
+  uses: cloudbees-io/unify-custom-actions/read-release-manifest@v0.9.1
   with:
     manifest: ${{ inputs.manifest }}
     component: my-component
@@ -35,4 +35,4 @@ Reads one artifact from the release manifest and returns its `id`, `version` and
 - A missing component or artifact makes the step fail.
 
 ## Tested
-See the status table in the repository README.
+See the [testing status](../docs/testing-status.md).

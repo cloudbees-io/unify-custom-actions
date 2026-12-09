@@ -19,19 +19,29 @@ State is kept in `.state/state.json` in the workspace (same job) and in the `sta
 
 See `action.yaml`. The main ones: `operation`, `release`, `namespace`, `chart-dir`, `strategy` (`rolling`, `bluegreen`, `canary`), `version`, `canary-steps`, `canary-approval`, `kubeconfig` (from `k8s-login` or `vault-k8s-login`), `helm-driver` (set `configmap` when the deploy identity may not read Secrets; Helm then keeps its release records in config maps), `approval-inputs`, `deploy-tool` (`helm` by default, or `external`), `mode` (`real` or `sim`).
 
+Other inputs: `canary-step-seconds` (pause after each canary step, default `20`), `watch-timeout` (seconds to wait for the rollout to become ready, default `240`), `poll-seconds` (seconds between checks, default `3`), `approval-comments` (the approver comment, shown in the log and the evidence), `fail-health` (set to `true` to make new pods never become ready, to test a failed rollout and the rollback). In simulation mode only: `sim-step-seconds` (seconds the simulated canary observes each step, default `5`) and `sim-fail-at` (step name at which a health check fails: `rolling`, `preview`, `canary-33`, or `none`).
+
+## Outputs
+
+| Output | Description |
+|---|---|
+| `state` | The rollout state. Pass it to another job as the `state` input. |
+| `markdown` | Evidence page text, from `summary`. |
+| `promoted` | `true` when the new version is live, from `summary`. |
+
 ## Example (one job)
 
 ```yaml
 steps:
   - uses: cloudbees-io/checkout@v2
   - id: login
-    uses: tdesai2705/unify-custom-actions/k8s-login@main
+    uses: cloudbees-io/unify-custom-actions/k8s-login@v0.9.1
     with:
       server: ${{ vars.K8S_SERVER }}
       ca-cert: ${{ vars.K8S_CA }}
       token: ${{ secrets.K8S_TOKEN }}
       namespace: my-namespace
-  - uses: tdesai2705/unify-custom-actions/argo-rollouts@main
+  - uses: cloudbees-io/unify-custom-actions/argo-rollouts@v0.9.1
     with: { operation: plan, strategy: bluegreen, version: 1.2.3, release: my-app, namespace: my-namespace, kubeconfig: "${{ steps.login.outputs.kubeconfig }}" }
   # then start, watch, an approval job, decide, and revert and summary with if: always()
 ```
@@ -54,7 +64,7 @@ The script is embedded in `action.yaml`, so it is pinned to the action version (
 - `setup` in the script is not used by this action. Use `k8s-login`.
 
 ## Tested
-See the status table in the repository README.
+See the [testing status](../docs/testing-status.md).
 
 ## When another tool deploys (`deploy-tool: external`)
 

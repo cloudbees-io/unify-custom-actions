@@ -22,7 +22,7 @@ Builds a short Markdown evidence page (a title, an optional result mark, a table
 ```yaml
 - name: Publish the evidence
   if: ${{ always() }}
-  uses: tdesai2705/unify-custom-actions/evidence-report@main
+  uses: cloudbees-io/unify-custom-actions/evidence-report@v0.9.1
   with:
     title: Terraform checks
     status: success
@@ -40,4 +40,4 @@ Builds a short Markdown evidence page (a title, an optional result mark, a table
 - To publish the page even when an earlier step failed, put `if: ${{ always() }}` on the step that uses this action.
 
 ## Tested
-See the status table in the repository README.
+See the [testing status](../docs/testing-status.md).
