@@ -1,6 +1,6 @@
 # Terraform on AWS with the Terraform actions and Unify OIDC (no stored AWS keys)
 
-This page describes the setup that was run end to end with `terraform-plan-gate` and `terraform-apply-if-approved`: an S3 state bucket with native locking, the AWS provider, and AWS credentials from the Unify identity token (OIDC). It is a tested starting point, not an official CloudBees guide. Every value in angle brackets is yours to fill in.
+This page describes the setup that was run end to end with `terraform-plan-gate` and `terraform-apply-if-approved`: an S3 state bucket with native locking, the AWS provider, and AWS credentials from the Unify identity token (OIDC). It is a tested starting point, not an official Cloudbees guide. Every value in angle brackets is yours to fill in.
 
 ## What was tested, and where
 - Runner: an Edge Runner on a macOS laptop (Docker). Unify-hosted runners, Linux Edge Runners and runners behind a proxy were not tried.

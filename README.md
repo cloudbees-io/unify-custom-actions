@@ -1,6 +1,6 @@
-# CloudBees Unify custom actions (Beta)
+# Cloudbees Unify custom actions (Beta)
 
-Reusable CloudBees actions for Unify workflows: deployments with Argo CD and Argo Rollouts, Terraform plan and apply with approval, Kubernetes and Vault logins, evidence pages and Bitbucket build status. Each folder is one action.
+Reusable Cloudbees actions for Unify workflows: deployments with Argo CD and Argo Rollouts, Terraform plan and apply with approval, Kubernetes and Vault logins, evidence pages and Bitbucket build status. Each folder is one action.
 
 ## Status
 
@@ -76,5 +76,5 @@ docs/            # guides and testing status
 
 ## References
 
-- Learn more about [using actions in CloudBees workflows](https://docs.cloudbees.com/docs/cloudbees-platform/latest/actions).
-- Learn about [the CloudBees platform](https://docs.cloudbees.com/docs/cloudbees-platform/latest/).
+- Learn more about [using actions in Cloudbees workflows](https://docs.cloudbees.com/docs/cloudbees-platform/latest/actions).
+- Learn about [the Cloudbees platform](https://docs.cloudbees.com/docs/cloudbees-platform/latest/).
