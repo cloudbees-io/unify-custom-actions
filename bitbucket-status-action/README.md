@@ -1,4 +1,4 @@
-# Bitbucket build status (CloudBees Unify action)
+# Bitbucket build status (Cloudbees Unify action)
 
 Posts a build status (`INPROGRESS`, `SUCCESSFUL`, `FAILED`, `STOPPED`) to a commit in **Bitbucket Cloud** or **Bitbucket Data Center**, so the result of a Unify workflow shows next to the commit and pull request in Bitbucket.
 

@@ -1,6 +1,6 @@
 # argocd-sync-action
 
-A CloudBees Unify action that **deploys through Argo CD and proves the result**. It talks to the Argo CD REST API with `curl` and `jq` (no CLI download) and can, in one step:
+A Cloudbees Unify action that **deploys through Argo CD and proves the result**. It talks to the Argo CD REST API with `curl` and `jq` (no CLI download) and can, in one step:
 
 - sync one or more applications, or only wait for apps that auto-sync after a git push
 - wait until each app is **Synced and Healthy**, failing with Argo CD's real reason when it is not
